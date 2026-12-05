@@ -3,7 +3,7 @@ import type { Card, State } from '../anki/state.ts';
 import { definitionFor, definitions } from '../generation/service.ts';
 import { addEarlierRepeatCandidates, indexEarlierRepeats } from '../generation/earlier-repeats.ts';
 import { activeCloze } from '../generation/types.ts';
-import { resolveWriterModel } from '../generation/writer-model.ts';
+import { resolveConfirmedModel, resolveWriterModel } from '../generation/writer-model.ts';
 import { estimateTokens, MAX_EXISTING_CARDS, targetsAllowance } from '../writer/input.ts';
 import { allowedKindsFor } from '../writer/kinds.ts';
 import { writerPrompt } from '../writer/prompt.ts';
@@ -26,7 +26,7 @@ export function assertDistinctReplacement(state: State, card: Card, replacement:
 
 export function prepareRegeneration(state: State, card: Card, request: Regeneration, catalog: Catalog) {
   const { generationSettings: settings } = state;
-  const { model, spec } = resolveWriterModel(catalog, settings);
+  const { model, spec } = request.modelSpec ? resolveConfirmedModel(catalog, request.modelSpec) : resolveWriterModel(catalog, settings);
   const mode = activeCloze(settings);
   const source = card.sourceSnapshot?.nodeId === card.nodeId && card.sourceSnapshot.statementHash === card.statementHash
     && card.sourceSnapshot.statement.trim() ? card.sourceSnapshot : undefined;
@@ -61,7 +61,9 @@ export function prepareRegeneration(state: State, card: Card, request: Regenerat
   const earlier = indexEarlierRepeats(state.cards, { cardId: card.id });
   const limit = Math.min(baseTokens + 600, (model.contextWindow ?? Infinity) - outputAllowance);
   const input = addEarlierRepeatCandidates(base, earlier, candidate => inputTokens(candidate) <= limit);
-  const options: Start = { requestId: request.requestId, input, prompt: rewritePrompt(input), model: spec, purpose: 'user', maxTurns: 3, timeoutMs: 180_000,
+  const prompt = rewritePrompt(input);
+  const tokens = overhead + estimateTokens(prompt);
+  const options: Start = { requestId: request.requestId, input, prompt, model: spec, purpose: 'user', maxTurns: 3, timeoutMs: 180_000,
     options: { maxTokens: outputAllowance } as Start['options'] };
-  return { definitionId, options };
+  return { definitionId, options, model, spec, inputTokens: tokens, outputAllowance };
 }

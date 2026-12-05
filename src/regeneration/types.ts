@@ -15,6 +15,7 @@ export interface Regeneration extends RegenerationReview {
   cardId: string;
   revision: string;
   instruction: string;
+  modelSpec?: { provider: string; id: string; thinkingLevel?: string };
   workerBinding?: string;
   writeAnyway?: true;
 }
@@ -46,6 +47,11 @@ export function validateRegenerations(value: unknown, cardIds: ReadonlySet<strin
       || r.workerBinding !== undefined && (typeof r.workerBinding !== 'string' || !/^[\da-f]{64}$/.test(r.workerBinding))
       || (['running', 'ready', 'resultPending'].includes(r.status) && !r.workerBinding)
       || ((r.status === 'ready') !== (r.replacement !== undefined))) return false;
+    if (r.modelSpec !== undefined) {
+      const m = r.modelSpec;
+      if (!m || typeof m !== 'object' || Array.isArray(m) || typeof m.provider !== 'string' || !m.provider
+        || typeof m.id !== 'string' || !m.id || (m.thinkingLevel !== undefined && typeof m.thinkingLevel !== 'string')) return false;
+    }
     if (r.repeatSkip !== undefined) {
       const c = r.repeatSkip;
       if (!c || typeof c !== 'object' || typeof c.id !== 'string' || !c.id || c.id === r.cardId || !cardIds.has(c.id)

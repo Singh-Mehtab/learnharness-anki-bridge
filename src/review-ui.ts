@@ -769,7 +769,18 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
       if (name === "keepOriginalCard") return "Original kept.";
     }, true)));
     else if (editable && !isEditing && card.canRegenerate) article.append(rewriteForm(ctx, s, instruction => run(async () => {
-      await call("regenerateCard", { id: card.id, revision: regenerationRevision(card), instruction });
+      const revision = regenerationRevision(card);
+      const p = await ctx.call<{ preflightId: string; model: { id: string; thinkingLevel?: string }; modelName?: string; followsStrongSlot?: boolean; estimatedCost: number | null }>("preflightRegeneration", { id: card.id, revision, instruction });
+      if (!alive()) return;
+      const body = el("div", undefined, "ab-estimate");
+      const facts = el("dl", undefined, "ab-facts");
+      const model = `${p.modelName ?? p.model.id}${p.model.thinkingLevel ? `, ${p.model.thinkingLevel} reasoning` : ""}${p.followsStrongSlot ? " (strong model)" : ""}`;
+      const cost = p.estimatedCost === null ? "No cost estimate available." : `About $${p.estimatedCost.toFixed(4)}, first attempt`;
+      facts.append(el("dt", "Model"), el("dd", model), el("dt", "Cost"), el("dd", cost));
+      body.append(facts, el("p", "The original card stays unchanged until you accept a replacement.", "ab-muted"));
+      const ok = await confirmDialog(ctx, signal, { title: "Queue rewrite", confirm: "Queue rewrite", body });
+      if (!ok || !alive()) return;
+      await call("regenerateCard", { id: card.id, revision, instruction, preflightId: p.preflightId });
     }, true)));
     return { article, updateStatus: (status: Card["status"]) => {
       if (card.status === status) return;
