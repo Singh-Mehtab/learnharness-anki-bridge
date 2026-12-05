@@ -297,3 +297,48 @@ for (const change of ['edited', 'removed'] as const) test(`Write anyway still wr
     assert.deepEqual(input.targets.map(t => [t.nodeId, t.flagged]), [['n_a', undefined]]);
   });
 });
+
+test('drop, dismissRepeatSkip and generate keep source-change warnings on other cards', async () => {
+  const covering = row({ ...sent });
+  await withEarlierCards([covering], async (host, c) => {
+    const p = await c.call('preflight', { nodeIds: ['n_a', 'n_b'] });
+    await c.call('generate', { preflightId: p.preflightId });
+    await until(() => host.workers.starts.length === 1);
+    host.workers.succeed('task-1', { targets: [
+      { nodeId: 'n_a', cards: [], skipReason: 'Already covered.', earlierRepeatOf: covering.id },
+      { nodeId: 'n_b', cards: [
+        { kind: 'fact', front: 'Where is beta conserved?', back: 'In closed systems.' },
+        { kind: 'fact', front: 'Which boundary keeps beta constant?', back: 'A closed boundary.' },
+      ] },
+    ] });
+    await until(async () => (await c.call('generationStatus')).generations[0].status === 'completed');
+    const initial = await c.call('snapshot');
+    const [kept, dropped] = initial.cards.filter((card: Card) => card.nodeId === 'n_b');
+    const [skip] = earlierRepeatSkips(initial.generations, initial.cards);
+    const originalStatement = host.nodes[1].statement;
+    host.nodes[1].statement = 'Beta holds only in an isolated system.';
+    const cardOf = (snap: { cards: Array<Card & { sourceChanged?: boolean; sourceMissing?: boolean; sourceStatement?: string }> }) =>
+      snap.cards.find(card => card.id === kept.id)!;
+
+    const afterDrop = await c.call('drop', { ids: [dropped.id] });
+    assert.equal(cardOf(afterDrop).sourceChanged, true);
+    assert.equal(cardOf(afterDrop).sourceMissing, false);
+    assert.equal(cardOf(afterDrop).sourceStatement, originalStatement);
+
+    const afterDismiss = await c.call('dismissRepeatSkip', skip.ref);
+    assert.equal(cardOf(afterDismiss).sourceChanged, true);
+    assert.equal(cardOf(afterDismiss).sourceMissing, false);
+
+    const retry = await c.call('preflightWriteAnyway', skip.ref);
+    const afterGenerate = await c.call('generate', { preflightId: retry.preflightId });
+    assert.equal(cardOf(afterGenerate).sourceChanged, true);
+    assert.equal(cardOf(afterGenerate).sourceMissing, false);
+    const afterReplay = await c.call('generate', { preflightId: retry.preflightId });
+    assert.equal(cardOf(afterReplay).sourceChanged, true);
+
+    host.nodes = host.nodes.filter(n => n.id !== 'n_b');
+    const afterMissing = await c.call('dismissRepeatSkip', skip.ref);
+    assert.equal(cardOf(afterMissing).sourceMissing, true);
+    assert.equal(cardOf(afterMissing).sourceChanged, false);
+  });
+});

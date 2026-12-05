@@ -456,6 +456,21 @@ test("finished batches can be dismissed, and dismissing the latest one empties t
   } finally { await f.close(); }
 });
 
+test("dismissing a finished batch in Write triggers onCardsChanged so Review drops its repeat skips", async () => {
+  const f = setup();
+  try {
+    f.state.generations.push({ id: "done", status: "completed", nodeIds: ["n_a"], skipped: [], settings: {}, createdAt: "", tasks: [
+      { requestId: "r-done", status: "applied", input: {}, outputAllowance: 1, sources: [],
+        result: { targets: [{ nodeId: "n_a", cards: [], skipReason: "Already covered.", earlierRepeatOf: "older" }] } }] });
+    await f.panel.setScope(undefined); await tick();
+    const before = f.refreshed(), coverageReads = f.calls.filter(c => c.name === "coverageContext").length;
+    f.button("Dismiss").click(); await tick();
+    assert.deepEqual(f.calls.find(c => c.name === "dismissGeneration")!.input, { id: "done" });
+    assert.equal(f.refreshed(), before + 1);
+    assert.equal(f.calls.filter(c => c.name === "coverageContext").length, coverageReads, "hiding a batch does not change idea coverage");
+  } finally { await f.close(); }
+});
+
 test("a running batch has the progress panel to itself", async () => {
   const f = setup();
   try {

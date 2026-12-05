@@ -254,7 +254,7 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
       if (alive()) { state = next; await options.onChanged(); }
       return next;
     } catch (error) {
-      if ((name === "send" || name === "generate" || name === "regenerateCard" || name === "acceptRegeneration" || name === "keepOriginalCard" || name === "retryRegenerationResult" || name === "rewriteAnyway") && alive()) {
+      if ((name === "send" || name === "generate" || name === "dismissRepeatSkip" || name === "regenerateCard" || name === "acceptRegeneration" || name === "keepOriginalCard" || name === "retryRegenerationResult" || name === "rewriteAnyway") && alive()) {
         // A failed or stale action can still leave a different saved snapshot.
         try { const fresh = await ctx.call<Snapshot>("snapshot"); if (alive()) { state = fresh; await options.onChanged(); } } catch { /* Keep the send error. */ }
       }

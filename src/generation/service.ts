@@ -494,7 +494,7 @@ export class GenerationService {
       } else if (name === 'generate') {
         keys(value, ['preflightId']);
         if (typeof value.preflightId !== 'string') throw new Error('Confirm a valid preflight ID.');
-        if (this.store.snapshot().generations.some(g => g.id === value.preflightId)) return this.delivery.snapshot(false);
+        if (this.store.snapshot().generations.some(g => g.id === value.preflightId)) return this.delivery.snapshot();
         if (this.store.snapshot().generations.some(g => g.status === 'running')) throw new Error('A generation is already running.');
         const p = this.preflights.get(value.preflightId);
         if (!p) throw new Error('Preflight expired. Run preflight again.');
@@ -515,6 +515,8 @@ export class GenerationService {
         }
         this.preflights.delete(p.id);
         this.drive(g.id);
+        // Review calls generate for Write anyway and replaces its whole state with the result.
+        return this.delivery.snapshot();
       } else if (name === 'cancelGeneration') {
         keys(value, ['id']); const g = this.generation(value.id);
         if (g.status !== 'running') return this.delivery.snapshot(false);
@@ -540,6 +542,7 @@ export class GenerationService {
           const stored = s.generations.find(x => x.id === g.id)!;
           stored.dismissedRepeatSkips = [...(stored.dismissedRepeatSkips ?? []), { requestId: task.requestId, nodeId }];
         });
+        return this.delivery.snapshot();
       } else throw new Error('Unknown generation operation.');
       return this.delivery.snapshot(false);
       // A card-type toggle is a short merge, so it queues behind the current writer
