@@ -20,7 +20,7 @@ import type { EarlierRepeatSkipRef, Generation, GenerationSettings, GenerationTa
 import { addEarlierRepeatCandidates, indexEarlierRepeats, possibleEarlierRepeat } from './earlier-repeats.ts';
 import { graphCoverage, statementHash } from '../coverage/service.ts';
 import { MAX_SELECTED_NODES } from '../coverage/flow.ts';
-import { flagRevision, type FlagReference } from '../session/flow.ts';
+import { flagRevision, matchFlag, type FlagReference } from '../session/flow.ts';
 import { readFlagSelection, resolveFlags, type FlagScope, type FlagSelection } from './flag-selection.ts';
 import { packNoteBatches, refsForBatch } from './note-batches.ts';
 import { resolveWriterModel } from './writer-model.ts';
@@ -441,9 +441,15 @@ export class GenerationService {
         if (typeof nodeId !== 'string' || !task) throw new Error('Choose a previously skipped idea.');
         const ref = { generationId: g.id, requestId: task.requestId, nodeId };
         this.checkRepeatOverride(ref);
-        const scopes = (task.flagRefs ?? []).filter(f => f.nodeIds.includes(nodeId)).map(f => ({ id: f.id, revision: f.revision, nodeIds: [nodeId] }));
+        // A flag edited or removed since the skip no longer scopes this idea, so it is written on its own.
+        const flags = this.store.snapshot().flags, graph = this.ctx.learning.graph();
+        const scopes = (task.flagRefs ?? []).filter(f => f.nodeIds.includes(nodeId)).flatMap(f => {
+          const flag = flags.find(x => x.id === f.id);
+          return flag && flagRevision(flag) === f.revision && matchFlag(flag, graph).includes(nodeId) ? [{ id: f.id, revision: f.revision, nodeIds: [nodeId] }] : [];
+        });
+        const independent = !scopes.length || (g.independentNodeIds ?? g.nodeIds).includes(nodeId);
         return this.preflight([nodeId], (g.backfillNodeIds ?? []).filter(id => id === nodeId),
-          { scopes, independent: (g.independentNodeIds ?? g.nodeIds).filter(id => id === nodeId) }, ref);
+          { scopes, independent: independent ? [nodeId] : [] }, ref);
       } else if (name === 'retryGeneration') {
         keys(value, ['id']); const g = this.generation(value.id);
         if (g.status === 'running') throw new Error('Cancel or finish this generation before retrying.');
@@ -488,7 +494,7 @@ export class GenerationService {
       } else if (name === 'generate') {
         keys(value, ['preflightId']);
         if (typeof value.preflightId !== 'string') throw new Error('Confirm a valid preflight ID.');
-        if (this.store.snapshot().generations.some(g => g.id === value.preflightId)) return this.delivery.snapshot(false);
+        if (this.store.snapshot().generations.some(g => g.id === value.preflightId)) return this.delivery.snapshot();
         if (this.store.snapshot().generations.some(g => g.status === 'running')) throw new Error('A generation is already running.');
         const p = this.preflights.get(value.preflightId);
         if (!p) throw new Error('Preflight expired. Run preflight again.');
@@ -509,6 +515,8 @@ export class GenerationService {
         }
         this.preflights.delete(p.id);
         this.drive(g.id);
+        // Review calls generate for Write anyway and replaces its whole state with the result.
+        return this.delivery.snapshot();
       } else if (name === 'cancelGeneration') {
         keys(value, ['id']); const g = this.generation(value.id);
         if (g.status !== 'running') return this.delivery.snapshot(false);
@@ -525,6 +533,16 @@ export class GenerationService {
         if (g.status === 'running') throw new Error('Cancel or finish this generation before dismissing it.');
         if (g.tasks.some(t => t.resultPending)) throw new Error('Save or abandon the pending result before dismissing this generation.');
         await this.delivery.save(s => { s.generations.find(x => x.id === g.id)!.hidden = true; });
+      } else if (name === 'dismissRepeatSkip') {
+        // Hides one repeat skip from Review. The result stays in the batch history.
+        keys(value, ['generationId', 'requestId', 'nodeId']); const g = this.generation(value.generationId);
+        const nodeId = value.nodeId, task = g.tasks.find(t => t.requestId === value.requestId && t.status === 'applied');
+        if (typeof nodeId !== 'string' || !task?.result?.targets.some(t => t.nodeId === nodeId && t.earlierRepeatOf)) throw new Error('Choose a previously skipped idea.');
+        if (!g.dismissedRepeatSkips?.some(d => d.requestId === task.requestId && d.nodeId === nodeId)) await this.delivery.save(s => {
+          const stored = s.generations.find(x => x.id === g.id)!;
+          stored.dismissedRepeatSkips = [...(stored.dismissedRepeatSkips ?? []), { requestId: task.requestId, nodeId }];
+        });
+        return this.delivery.snapshot();
       } else throw new Error('Unknown generation operation.');
       return this.delivery.snapshot(false);
       // A card-type toggle is a short merge, so it queues behind the current writer
@@ -604,4 +622,4 @@ export class GenerationService {
   }
 }
 
-export const GENERATION_OPERATIONS = ['generationContext', 'generationSettings', 'writerModelLevels', 'preflight', 'preflightWriteAnyway', 'generate', 'generationStatus', 'cancelGeneration', 'retryGeneration', 'abandonGenerationResult', 'dismissGeneration'] as const;
+export const GENERATION_OPERATIONS = ['generationContext', 'generationSettings', 'writerModelLevels', 'preflight', 'preflightWriteAnyway', 'generate', 'generationStatus', 'cancelGeneration', 'retryGeneration', 'abandonGenerationResult', 'dismissGeneration', 'dismissRepeatSkip'] as const;
