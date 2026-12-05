@@ -1,0 +1,102 @@
+{
+  "name": "biology",
+  "subject": "Medicine / Pharmacology: Beta-blockers and adrenergic receptors (hand-written fixture)",
+  "origin": "hand-written",
+  "graph": {
+    "propositions": [
+      {
+        "id": "b_receptors",
+        "name": "Beta-1 versus beta-2 receptor distribution",
+        "statement": "Beta-1 adrenergic receptors are found mainly in the heart (increasing heart rate and contractility) and kidney juxtaglomerular cells (increasing renin release). Beta-2 receptors mediate bronchial smooth muscle relaxation, vasodilation in skeletal muscle, and hepatic glycogenolysis.",
+        "aliases": ["β1 and β2 locations"],
+        "provenance": [{ "chatId": "chat_bio", "messageId": "msg_b1" }]
+      },
+      {
+        "id": "b_selectivity",
+        "name": "Cardioselective beta-blockers",
+        "statement": "Cardioselective (beta-1 selective) beta-blockers such as metoprolol, atenolol, and bisoprolol preferentially block beta-1 receptors at therapeutic doses, though selectivity is lost at high doses. Non-selective agents such as propranolol and nadolol block both beta-1 and beta-2 receptors.",
+        "aliases": ["beta-1 selective blockers"],
+        "provenance": [{ "chatId": "chat_bio", "messageId": "msg_b1" }]
+      },
+      {
+        "id": "b_asthma",
+        "name": "Non-selective beta-blockers are contraindicated in asthma",
+        "statement": "Blocking beta-2 receptors on bronchial smooth muscle prevents adrenergic bronchodilation and can precipitate severe bronchospasm, so non-selective beta-blockers like propranolol are contraindicated in asthma.",
+        "aliases": ["bronchospasm risk with beta-blockers"],
+        "provenance": [{ "chatId": "chat_bio", "messageId": "msg_b2" }]
+      },
+      {
+        "id": "b_hypoglycaemia",
+        "name": "Beta-blockers mask hypoglycaemia symptoms",
+        "statement": "By blocking sympathetic adrenergic responses, beta-blockers blunt warning signs of hypoglycaemia such as tachycardia and tremor, while sweating (mediated by sympathetic cholinergic muscarinic fibres) remains intact.",
+        "aliases": ["masked hypoglycaemia"],
+        "provenance": [{ "chatId": "chat_bio", "messageId": "msg_b2" }]
+      },
+      {
+        "id": "b_withdrawal",
+        "name": "Abrupt beta-blocker withdrawal causes rebound tachycardia",
+        "statement": "Chronic beta-blocker therapy upregulates beta-adrenergic receptor density on target tissues. Stopping the drug abruptly leaves excess receptors exposed to endogenous catecholamines, risking rebound tachycardia, hypertension, or angina.",
+        "aliases": ["rebound phenomenon on stopping beta-blockers"],
+        "provenance": [{ "chatId": "chat_bio", "messageId": "msg_b3" }]
+      },
+      {
+        "id": "b_vignette",
+        "name": "Clinical case: propranolol in an asthmatic patient",
+        "statement": "A 42-year-old patient with a resting heart rate of 108 bpm and blood pressure of 152/94 mmHg who has mild persistent asthma should not be started on 40 mg propranolol twice daily; a beta-1 selective agent or a different antihypertensive class avoids beta-2-mediated bronchospasm.",
+        "aliases": [],
+        "provenance": [{ "chatId": "chat_bio", "messageId": "msg_b3" }]
+      }
+    ],
+    "chains": [
+      { "id": "bc_asthma", "premises": ["b_receptors", "b_selectivity"], "conclusion": "b_asthma" },
+      { "id": "bc_vignette", "premises": ["b_asthma", "b_selectivity"], "conclusion": "b_vignette" }
+    ]
+  },
+  "chats": {
+    "chat_bio": {
+      "id": "chat_bio",
+      "messages": [
+        {
+          "id": "msg_b1",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "toolCall",
+              "name": "send_to_user",
+              "arguments": {
+                "message": "## Two beta receptors, two jobs\n\nStart with where the receptors live. **Beta-1** receptors sit mainly in the **heart** (raising heart rate and contractility) and the **kidney's juxtaglomerular cells** (stimulating renin release). **Beta-2** receptors relax **bronchial smooth muscle**, dilate skeletal-muscle vessels, and drive liver glycogenolysis.\n\nBecause of that split, beta-blockers divide into two groups:\n- **Cardioselective (beta-1 selective)**: metoprolol, atenolol, bisoprolol. Remember that selectivity is dose-dependent—at high doses they start hitting beta-2 as well.\n- **Non-selective (beta-1 and beta-2)**: propranolol, nadolol."
+              }
+            }
+          ]
+        },
+        {
+          "id": "msg_b2",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "toolCall",
+              "name": "send_to_user",
+              "arguments": {
+                "message": "## Two classic hazards\n\nFirst, **asthma**: blocking beta-2 receptors in the airways strips away sympathetic bronchodilation and can trigger dangerous bronchospasm. That is why non-selective blockers like propranolol are contraindicated in asthma.\n\nSecond, **diabetes and hypoglycaemia**: when blood glucose drops, sympathetic adrenaline normally warns the patient with a racing pulse and tremor. Beta-blockers blunt those adrenergic alarms. **Sweating** is the exception—it is driven by sympathetic *cholinergic* (muscarinic) fibres, so it still happens even on a beta-blocker."
+              }
+            }
+          ]
+        },
+        {
+          "id": "msg_b3",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "toolCall",
+              "name": "send_to_user",
+              "arguments": {
+                "message": "## Stopping safely, and a quick case\n\nLong-term blockade makes cells compensate by **upregulating** (synthesising more) beta receptors. If a patient stops a beta-blocker suddenly, normal adrenaline hits that denser receptor field and can trigger **rebound tachycardia**, hypertension, or angina—so beta-blockers must be tapered.\n\nApply this to a quick case: a 42-year-old with mild persistent asthma comes in with a heart rate of 108 bpm and BP 152/94 mmHg. Starting 40 mg propranolol twice daily would be a mistake because propranolol blocks beta-2 receptors and risks bronchospasm; use another antihypertensive class or, if a beta-blocker is essential, a low-dose beta-1 selective agent with caution."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "targets": ["b_receptors", "b_selectivity", "b_asthma", "b_hypoglycaemia", "b_withdrawal", "b_vignette"]
+}

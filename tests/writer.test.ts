@@ -231,9 +231,9 @@ test("instructions describe only requested kinds; prompt carries cap and kinds",
   assert.ok(core.includes("- discriminate:") && !core.includes("mini-problem"));
   const trial = writerInstructions({ kinds: ["mini-problem", "spot-the-mistake"], completion: "Return JSON." });
   assert.ok(trial.includes("- mini-problem:") && !trial.includes("- recall:") && trial.endsWith("Return JSON."));
-  assert.match(trial, /Do not turn a number from one calculation or example into a fact to memorise/);
+  assert.match(trial, /Never card a computed number, measurement, or step from one worked example/);
   assert.match(trial, /Give the inputs needed to solve it, but not the tested rule or result/);
-  assert.match(trial, /Do not give away a value or conversion the learner is meant to recall/);
+  assert.match(trial, /must not give away a value or rule just to ask for trivial arithmetic/);
   assert.match(trial, /The back is the result and extra gives the key step/);
   const p = writerPrompt(input());
   assert.match(p, /at most 2 cards per target/);
@@ -241,10 +241,10 @@ test("instructions describe only requested kinds; prompt carries cap and kinds",
   assert.doesNotMatch(p, /Constant values/);
 });
 
-// #37: no constant-values toggle. A flag, or a flag note, is how a learner asks for a value.
-test("constant values are carded only on an explicit flag", () => {
+// #37: no constant-values toggle. A flag, or a flag note, is how a learner asks for a lookup value.
+test("lookup values are carded only on request or lesson emphasis", () => {
   const text = writerInstructions();
-  assert.match(text, /Numerical values of physical constants.*are carded only on request: when a blank flag requests a target that states the value, or an applicable flag note asks for it\./);
+  assert.match(text, /Skip rote lookup values.*unless a blank flag requests that node, a flag note specifically asks for the value, or the lesson explicitly treats memorising that specific value as essential\./);
   assert.doesNotMatch(text, /constant values are on/i);
   const flagged = writerPrompt({ ...input(), targets: [{ ...input().targets[0]!, flagged: true, maxCards: 12 }] });
   assert.match(flagged, /"flagged":true/);
@@ -331,9 +331,10 @@ test("mini-problems with the same result are distinct unless the whole card matc
 });
 
 test("writer instructions keep LaTeX backslashes (template-literal escapes ate them once)", () => {
-  const text = writerInstructions();
-  assert.ok(!/\((hbar|mathrm)\b/.test(text), "a bare (hbar or (mathrm means a lost backslash");
-  assert.ok(text.includes("\\(\\hbar c \\approx 197"));
+  const text = writerInstructions({ cloze: true });
+  assert.ok(!/\((mathrm|sigma|sqrt)\b/.test(text), "a bare (mathrm or (sigma means a lost backslash");
+  assert.ok(text.includes("\\(E = mc^2\\)"));
+  assert.ok(text.includes("\\(\\mathrm{SE} = {{blank}}\\)"));
 });
 
 // #54: Writer notes go after the quoted input, as the learner's preferences below the built-in rules.

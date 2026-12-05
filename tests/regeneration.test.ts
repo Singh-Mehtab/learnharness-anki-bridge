@@ -32,7 +32,7 @@ async function fixture(run: (host: FakeHost, directory: string, state: State) =>
   const directory = await mkdtemp(path.join(os.tmpdir(), 'anki-regeneration-'));
   try {
     const host = new FakeHost(), store = await StateStore.open(directory), state = initialState();
-    host.catalog.slots.cheap = { model: { provider: 'scratch', id: 'writer' } };
+    host.catalog.slots.strong = { model: { provider: 'scratch', id: 'writer' } };
     state.cards = cards;
     try { await store.replace(state); } finally { await store.close(); }
     await run(host, directory, state);

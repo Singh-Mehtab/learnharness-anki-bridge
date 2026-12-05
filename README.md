@@ -54,7 +54,7 @@ Once the writer satisfies a flag request, it stops being included by default. Yo
 
 Tick the card types you want and set the most cards per idea. Use the **Cloze cards** slider to choose Off, Writer chooses, or Prefer cloze for Fact and Equation cards. **See examples** shows a sample card for each type.
 
-Leave the model picker blank to use LearnHarness's cheap model and its reasoning level. If you pick a model with adjustable reasoning, you can also choose its reasoning level.
+Leave the model picker blank to use LearnHarness's strong model and its reasoning level. If you pick a model with adjustable reasoning, you can also choose its reasoning level.
 
 Press **Write cards** to see an estimate: the number of model calls, the most cards it can write, a cost estimate when the model has pricing, and any ideas it will skip. The model is only called when you press **Start writing**.
 
@@ -97,7 +97,7 @@ After importing, press **Mark as imported** in the download panel so Anki Bridge
 | Apply | Pick the rule or method that fits a new situation | Settings, under **More card types** |
 | Contrast | Tell apart two ideas that are easy to mix up | Settings, under **More card types** |
 
-The model only writes types that fit an idea. **Why** needs supporting ideas in the graph, and **Contrast** needs a similar neighboring idea. If the model can't write a useful card for an idea, it writes none and says why. It skips the numerical values of physical constants unless you flag the idea that states the value or ask for it in a flag note.
+The model only writes types that fit an idea. **Why** needs supporting ideas in the graph, and **Contrast** needs a similar neighboring idea. If the model can't write a useful card for an idea, it writes none and says why. It skips rote lookup values unless the lesson emphasises them or you request them with a flag or flag note.
 
 ## Check Anki reviews
 
