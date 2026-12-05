@@ -889,6 +889,7 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
         repeatCardPreview(ctx, current ? live.nodeName || "Covering card" : "Earlier card at write time (since changed or unavailable)", covering, s));
       const actions = el("div", undefined, "ab-card-foot");
       button(ctx, actions, s, { label: "Write anyway", disabled: running, onClick: () => run(() => writeAnyway(ref)) });
+      button(ctx, actions, s, { label: "Dismiss", onClick: () => run(async () => { await call("dismissRepeatSkip", ref); return "Dismissed the skipped idea."; }) });
       row.append(actions); repeatSkips.append(row);
     }
   }

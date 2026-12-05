@@ -646,6 +646,32 @@ for (const saveWarn of [false, true]) test(`Review runs a confirmed Write anyway
   } finally { await f.dispose(); }
 });
 
+test("Review dismisses a repeat skip, and hides skips from a dismissed batch", async () => {
+  const state = fixture();
+  const covering = { id: "earlier", front: "Earlier question", back: "Earlier answer" };
+  state.cards = [card(covering.id, { ...covering, status: "sent" })];
+  const skipped = (id: string, nodeId: string, name: string) => ({ id, status: "completed", tasks: [{ requestId: "r", status: "applied",
+    input: { targets: [{ nodeId, name, earlierRepeatCandidates: [covering] }] },
+    result: { targets: [{ nodeId, cards: [], skipReason: "Same recall task.", earlierRepeatOf: covering.id }] } }] }) as Record<string, unknown>;
+  const generations = [skipped("g", "n", "Skipped idea"), { ...skipped("old", "m", "Old batch idea"), hidden: true }];
+  const f = await setup({ state, handler: (name, input) => {
+    if (name === "snapshot") return { ...state, generations };
+    if (name === "dismissRepeatSkip") {
+      generations[0] = { ...generations[0], dismissedRepeatSkips: [{ requestId: input.requestId, nodeId: input.nodeId }] };
+      return { ...state, generations };
+    }
+  } });
+  try {
+    const skip = f.container.querySelector(".ab-repeat-skips")!;
+    assert.match(skip.textContent!, /Skipped idea/);
+    assert.doesNotMatch(skip.textContent!, /Old batch idea/);
+    f.button("Dismiss", skip).click(); await tick();
+    assert.deepEqual(f.calls.find(c => c.name === "dismissRepeatSkip")?.input, { generationId: "g", requestId: "r", nodeId: "n" });
+    assert.equal(skip.hasAttribute("hidden"), true);
+    assert.doesNotMatch(skip.textContent!, /Skipped idea/);
+  } finally { await f.dispose(); }
+});
+
 test("approve and send use named calls with deck, tags and destination; an empty deck explains itself", async () => {
   const state = fixture(); state.cards = [card("a"), card("b")];
   const f = await setup({ state });
