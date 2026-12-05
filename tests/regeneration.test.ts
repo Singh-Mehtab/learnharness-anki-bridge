@@ -437,6 +437,19 @@ test('preflightRegeneration reports model, slot status, tokens and cost or null'
   });
 });
 
+test('preflightRegeneration refuses when strong slot is unset even if cheap slot is available', async () => {
+  const card = makeCard();
+  await withBackend([card], async (host, c) => {
+    host.catalog.slots.strong = null;
+    host.catalog.slots.cheap = { model: { provider: 'scratch', id: 'free' } };
+    await assert.rejects(
+      c.call('preflightRegeneration', startInput(card)),
+      { message: 'Set a strong model in LearnHarness settings, or choose a model for Anki Bridge.' },
+    );
+    assert.equal(host.workers.starts.length, 0);
+  });
+});
+
 test('regenerateCard rejects missing, unknown, replayed and evicted preflightIds', async () => {
   const card = makeCard();
   await withBackend([card], async (host, c) => {

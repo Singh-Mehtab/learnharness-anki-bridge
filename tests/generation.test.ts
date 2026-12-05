@@ -122,6 +122,31 @@ test('defaults carry the strong slot’s thinking through confirmation, worker s
   } finally { await close(); }
 }));
 
+test('preflight refuses when strong slot is unset even if cheap slot is available', () => withHost(async (host, directory) => {
+  const c = host.context(directory), close = await activate(c.ctx);
+  try {
+    host.catalog.slots.strong = null;
+    host.catalog.slots.cheap = { model: { provider: 'scratch', id: 'free' } };
+    await assert.rejects(
+      c.call('preflight', { nodeIds: ['n_a'] }),
+      { message: 'Set a strong model in LearnHarness settings, or choose a model for Anki Bridge.' },
+    );
+    assert.equal(host.workers.starts.length, 0);
+  } finally { await close(); }
+}));
+
+test('preflight uses the strong slot rather than the cheap slot when both are set', () => withHost(async (host, directory) => {
+  const c = host.context(directory), close = await activate(c.ctx);
+  try {
+    host.catalog.slots.strong = { model: { provider: 'scratch', id: 'writer' } };
+    host.catalog.slots.cheap = { model: { provider: 'scratch', id: 'free' } };
+    const p = await c.call('preflight', { nodeIds: ['n_a'] });
+    assert.deepEqual(p.model, { provider: 'scratch', id: 'writer' });
+    assert.equal(p.followsStrongSlot, true);
+    assert.equal(host.workers.starts.length, 0);
+  } finally { await close(); }
+}));
+
 test('overlapping card-type toggles from Write and Settings both survive', () => withHost(async (host, directory) => {
   const c = host.context(directory), close = await activate(c.ctx);
   try {
