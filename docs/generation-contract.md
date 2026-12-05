@@ -17,7 +17,7 @@ All calls use `ctx.call`. In 0.3.0, no call silently selects a model and no sess
 | `retryGeneration` | `{id}` | New preflight for unfinished task nodes using the current settings, not the batch's frozen ones. Not a model call; confirm with `generate` |
 | `drop` | `{ids: string[]}` | Snapshot; only unsent editable cards may be dropped, preserving their history |
 
-Setting model to null clears the choice. The default cap is 2, with all four kinds enabled and no model selected. Model limits and costs may be null. Null limits use the writer's fixed budgets, not a fabricated limit; null cost produces no dollar estimate. Availability requires the selected model and its available provider in the catalog. No catalog defaults, slots or role pins select a model for this feature.
+Setting model to null clears the choice. The default cap is 2, with all four kinds enabled and no model selected. Model limits and costs may be null. Null limits use the writer's fixed budgets, not a fabricated limit; null cost produces no dollar estimate. Availability requires the selected model and its available provider in the catalog. In 0.3.0, no catalog defaults, slots or role pins selected a model. Since 0.7.2 a null model follows a host slot: the cheap slot through 0.9.x and the strong slot from 0.10.0. Catalog defaults and role pins are still not used.
 
 A preflight returns:
 
