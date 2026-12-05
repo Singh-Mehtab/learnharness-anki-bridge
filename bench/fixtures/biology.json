@@ -42,7 +42,7 @@
       {
         "id": "b_vignette",
         "name": "Clinical case: propranolol in an asthmatic patient",
-        "statement": "A 42-year-old patient with a resting heart rate of 108 bpm and blood pressure of 152/94 mmHg who has mild persistent asthma should not be started on 40 mg propranolol twice daily; a beta-1 selective agent or a different antihypertensive class avoids beta-2-mediated bronchospasm.",
+        "statement": "A 42-year-old patient with a resting heart rate of 108 bpm and blood pressure of 152/94 mmHg who has mild persistent asthma should not be started on 40 mg propranolol twice daily; a different antihypertensive class, or a low-dose beta-1 selective agent used with caution, lowers the risk of beta-2-mediated bronchospasm.",
         "aliases": [],
         "provenance": [{ "chatId": "chat_bio", "messageId": "msg_b3" }]
       }

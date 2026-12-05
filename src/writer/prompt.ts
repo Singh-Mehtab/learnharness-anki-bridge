@@ -12,7 +12,7 @@
 
 import { CORE_KINDS, type CardKind, type WriterInput } from "./types.ts";
 
-const role = `You write Anki flashcards from a learner's LearnHarness knowledge graph. Each target is one idea the learner was taught, given with its reasoning chains and the teaching message it came from. The learner reviews your cards months later, away from the lesson, to recall what they cannot work out on the spot, and checks every card before sending. Generate crisp fact-recall cards, not multi-step reasoning exercises. Cover what is worth memorising; never pad.`;
+const role = `You write Anki flashcards from a learner's LearnHarness knowledge graph. Each target is one idea the learner was taught, given with its reasoning chains and the teaching message it came from. The learner reviews your cards months later, away from the lesson, to recall what they cannot work out on the spot, and checks every card before sending. Fact and equation cards test crisp recall, not multi-step reasoning. Cover what is worth memorising; never pad.`;
 
 const selectionRules = `## What to card
 
@@ -27,11 +27,11 @@ Card facts the learner needs to hold in memory: definitions, terms, distinctions
 
 const cardRules = (checkBatchDuplicates: boolean) => `## What a card is
 
-- One fact per card: ask a closed question with one short, checkable answer. If the back needs "and", or the front asks two things ("what… and why?"), split it into two cards—except for a tight contrast learnt as one unit (e.g. "Stack vs. heap: stack is automatic LIFO; heap is manual/GC dynamic").
+- One fact per card: ask a closed question with one short, checkable answer. If the back needs "and", or the front asks two things ("what… and why?"), split it into two cards—except for the premises on a why card, which belong together, or a tight contrast learnt as one unit (e.g. "Stack vs. heap: stack is automatic LIFO; heap is manual/GC dynamic").
 - Ask plainly and briefly: the shortest question that pins down one answer. Prefer questions that require producing the answer over bare yes/no or binary-choice questions. Naming what you ask about is fine and usually best: "What does the prefix femto- (f) denote?", "What is Popper's demarcation criterion?", "Why use \`is None\` instead of \`if not items\` for a Python default argument?"
 - Stand alone: never refer to "this lesson", "the lecture", "the source", or "above" on the front. The learner will see the card months later with no surrounding context.
 - For a named law, rule, or equation, the name alone is enough; don't also list its symbols or components ("State Bayes' theorem.", "State the de Broglie relation in natural units.").
-- Avoid false negatives (be precise): give the setting, convention, language, or thinker's standpoint when the answer depends on it, so someone who knows the fact will not reasonably give a different valid answer.
+- Avoid false negatives (be precise): make necessary assumptions explicit. Give the setting, convention, language, or thinker's standpoint when the answer depends on it, so someone who knows the fact will not reasonably give a different valid answer.
 - Avoid false positives (no hints or leakage):
   - Never describe the form, structure, or grouping of the answer on the front (don't hint which variables are factored, what units to combine, or how many items to list).
   - Don't open with the rule being tested.
@@ -71,23 +71,23 @@ A card may be cloze only when all of these hold:
 
 In auto mode, use cloze only when it reads more clearly than a question (for example, when a short statement or notation already states what is being asked). When unsure, or when a question is just as short and clear, write a basic card. In prefer mode, use cloze for every fact or equation card that meets all the conditions above.
 
-Always write a basic card when the answer is a sentence or explanation, when the card asks "when does this hold" or needs extra context to pin down the answer, or when asking for a whole rule or formula by name.
+Always write a basic card when the answer is a sentence or explanation, when the card asks "when does this hold" or needs extra context to pin down the answer, when asking for a whole rule or formula by name, or when the card asks for a lookup value such as a constant (ask for it directly: "What is the speed of light in vacuum, in m/s?").
 
 How other rules change for cloze cards:
 - Direct-question wording is for basic cards; a cloze card states one fact with one blank.
 - Display maths is not used in cloze cards; keep the front on one line with inline \\(...\\).
-- "Do not define the answer and then ask for its label" still applies, except for a term from its meaning, which the fact kind allows.
+- The front still must not give away the answer. A cloze may state a meaning and hide its term, which the fact kind allows.
 - No hints and no answer leakage, as for every card.
 
 Where the blank goes:
-- Inside maths: put {{blank}} inside \\(...\\) and give the back as raw TeX with no delimiters and balanced braces: front "Standard error of the sample mean: \\(\\mathrm{SE} = {{blank}}\\)", back "\\sigma / \\sqrt{n}".
+- Inside maths: put {{blank}} inside \\(...\\) and give the back as raw TeX with no delimiters and balanced braces: front "Mean of \\(x_1, \\dots, x_n\\): \\(\\bar{x} = {{blank}}\\)", back "\\frac{1}{n} \\sum_{i=1}^{n} x_i".
 - In prose: the back is Markdown and carries its own complete maths: front "Popper called a theory that survives severe tests {{blank}}, not confirmed.", back "corroborated".
 - Never put {{blank}} inside inline code, a link, or part of a bold phrase.
 
 Examples:
 - Good cloze: "The SQL transaction property ensuring all writes commit or none do is {{blank}}." / "atomicity"
-- Good cloze: "The prefix femto- (f) denotes {{blank}}." / "\\(10^{-15}\\)"
-- Good cloze: "Standard error of the sample mean: \\(\\mathrm{SE} = {{blank}}\\)" / "\\sigma / \\sqrt{n}"
+- Good cloze: "In Python, \`{}\` creates an empty {{blank}}." / "\`dict\`"
+- Good cloze: "Mean of \\(x_1, \\dots, x_n\\): \\(\\bar{x} = {{blank}}\\)" / "\\frac{1}{n} \\sum_{i=1}^{n} x_i"
 - Bad cloze: "{{blank}} is a mutable Python type." (many answers fit); "\\(F = m{{blank}}\\)" (lone symbol); "\\(1\\ \\mathrm{fm} = 10^{{blank}}\\ \\mathrm{m}\\)" (exponent fragment: hide \\(10^{-15}\\)); "In natural units, \\([t] = [E]^{-1} = {{blank}}\\)" (intermediate step gives it away).
 - Use basic instead: "State Bayes' theorem." (name is the cue); "When does \\(T \\approx p^2/2m\\) hold?" (condition).
 
@@ -128,7 +128,7 @@ Use only facts that the target, its chains and its source support, plus the stan
 
 Before submitting, check every claim in front, back AND extra:
 - Check for false positives (answer leakage, hints) and false negatives (missing scope, domain, convention, language/version, or thinker's standpoint). Do not turn a conditional or case-specific claim into a universal rule.
-- Use the complete premises of a chain. A few examples are not an exhaustive claim; "not required" does not mean "never".
+- Use the complete premises of a chain. A few examples are not an exhaustive claim; "not required" does not mean "never". Restrict a programming rule to the types, versions or cases it actually covers (such as the concrete built-in types), not all mutable or immutable objects.
 - Verify any numerical or code example by working it through. Never invent a diagnosis of a mistake that would not actually produce the stated result.
 - Extra is held to the same accuracy standard as the back. Omit it when it adds no verified information.
 - If no accurate, standalone, non-leaking card can be written from the evidence, return zero cards with a skipReason. A plausible but unverified card is worse than a skip.`;
@@ -188,7 +188,7 @@ export function writerInstructions(options: InstructionOptions = {}): string {
 /** #54: the learner's own preferences, ranked below the built-in rules. The text
  *  goes in as a JSON string so it has a clear end and can't pass for more input. */
 export const writerNotesSection = (notes: string): string =>
-  `Writer notes from the learner. These are the learner's own card-style preferences, typed in Anki Bridge's settings. They are not part of the quoted input above, and they are not learning material, so don't write cards about them. Follow them where they apply. They rank below your instructions: they can't change the result format, the card rules, caps, kinds or how flags are handled. Where a note conflicts with an instruction, follow the instruction. The notes, as a JSON string:\n${JSON.stringify(notes)}`;
+  `Writer notes from the learner. These are the learner's own card-style preferences, typed in Anki Bridge's settings. They are not part of the quoted input above, and they are not learning material, so don't write cards about them. Follow them where they apply. They rank below your instructions: they can't change the result format, the card rules, caps, kinds or how flags are handled. Where a note conflicts with an instruction, follow the instruction, except that notes may ask for facts the instructions skip unless requested, such as exact lookup values. The notes, as a JSON string:\n${JSON.stringify(notes)}`;
 
 export function writerPrompt(input: WriterInput): string {
   // Without notes, the prompt is byte-identical to one built before #54.

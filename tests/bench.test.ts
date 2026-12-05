@@ -22,7 +22,7 @@ const scratch = (t: { after: (fn: () => void) => void }) => {
 // Source-based scoring of a fresh run is still needed for that.
 test("writer guidance covers the observed factual, assumption and semantic-leak failures", () => {
   const text = writerInstructions();
-  for (const rule of ["paraphrase the answer", "false positives", "false negatives", "not an exhaustive claim", "not required", "Never invent a diagnosis", "front, back AND extra", "cap is a maximum, not a quota", "One card per fact", "trivial arithmetic", "explicit request"]) {
+  for (const rule of ["paraphrase the answer", "false positives", "false negatives", "necessary assumptions explicit", "built-in types", "not an exhaustive claim", "not required", "Never invent a diagnosis", "front, back AND extra", "cap is a maximum, not a quota", "One card per fact", "trivial arithmetic", "explicit request"]) {
     assert.ok(text.includes(rule), `missing guidance: ${rule}`);
   }
   assert.match(text, /Front: about 30 words/);
