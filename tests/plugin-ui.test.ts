@@ -760,6 +760,18 @@ test("Drop all unsent from an open More menu confirms the current cards after re
   } finally { await f.dispose(); }
 });
 
+test("Drop all unsent leaves a card that is being rewritten out of the count and the drop", async () => {
+  const state = fixture();
+  state.cards = [card("a"), card("b", { status: "approved" }), card("c", { regeneration: { requestId: "r1", status: "running" } })];
+  const f = await setup({ state });
+  try {
+    await f.more("Drop all unsent cards (2)"); await tick();
+    assert.match(f.dialog()!.textContent!, /Drop 2 unsent cards/);
+    f.button("Drop cards", f.dialog()!).click(); await tick();
+    assert.deepEqual(f.calls.filter(c => c.name === "drop").map(c => c.input), [{ ids: ["a", "b"] }]);
+  } finally { await f.dispose(); }
+});
+
 test("Show sent from an open More menu uses the current paired cards after resync", async () => {
   const state = fixture();
   const sent = (id: string, noteId: number) => card(id, { status: "sent", noteId, destination: paired() });

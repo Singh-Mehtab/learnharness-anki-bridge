@@ -523,7 +523,8 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
 
   const atShown = (card: Card) => !!state?.destination && card.destination?.url === state.destination.url && card.destination.profile === state.destination.profile;
   const sentCardsHere = () => (state?.cards ?? []).filter(c => c.status === "sent" && atShown(c));
-  const unsentCards = () => (state?.cards ?? []).filter(c => ["draft", "approved", "failed"].includes(c.status) && c.noteId === undefined);
+  // A card being rewritten cannot be dropped until its rewrite is settled.
+  const unsentCards = () => (state?.cards ?? []).filter(c => !c.regeneration && ["draft", "approved", "failed"].includes(c.status) && c.noteId === undefined);
   const hasUnconfirmedSends = () => (state?.cards ?? []).some(c => c.status === "sending");
 
   function openManual(): void {
