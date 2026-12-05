@@ -25,7 +25,7 @@ LearnHarness community plugins run local code with your app's permissions. Only 
 
 If there is no `dist/` or you find `dist/data/`, stop before moving anything.
 
-Version 0.9.1 upgrades state to schema 9 for Cloze cards. It backs up the original `state.json` under `data/state.v<old schema>.bak`. For example, upgrading from 0.9.0 creates `state.v8.bak`. A direct upgrade creates only the backup for the schema you started with. If that backup already exists with different contents, the upgrade stops without changing either file. Move the existing backup to a private location before trying again.
+Version 0.10.0 upgrades state to schema 9 for Cloze cards. It backs up the original `state.json` under `data/state.v<old schema>.bak`. For example, upgrading from 0.9.0 creates `state.v8.bak`. A direct upgrade creates only the backup for the schema you started with. If that backup already exists with different contents, the upgrade stops without changing either file. Move the existing backup to a private location before trying again.
 
 When upgrading from 0.7.2, your drafts, flags, delivery records, card limit and model override carry over. Apply and Contrast move to Settings. Existing Compose cards stay readable, but Write no longer generates them.
 
