@@ -81,7 +81,7 @@ How other rules change for cloze cards:
 
 Where the blank goes:
 - Inside maths: put {{blank}} inside \\(...\\) and give the back as raw TeX with no delimiters and balanced braces: front "Mean of \\(x_1, \\dots, x_n\\): \\(\\bar{x} = {{blank}}\\)", back "\\frac{1}{n} \\sum_{i=1}^{n} x_i".
-- In prose: the back is Markdown and carries its own complete maths: front "Popper called a theory that survives severe tests {{blank}}, not confirmed.", back "corroborated".
+- In prose: the back is Markdown; if it contains maths, it carries its own complete \\(...\\) delimiters. Example: front "Popper called a theory that survives severe tests {{blank}}, not confirmed.", back "corroborated".
 - Never put {{blank}} inside inline code, a link, or part of a bold phrase.
 
 Examples:

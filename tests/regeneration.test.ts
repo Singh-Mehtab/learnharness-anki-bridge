@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Window } from 'happy-dom';
@@ -32,6 +32,9 @@ type Call = <T = PublicSnapshot>(name: string, input?: unknown) => Promise<T>;
 const queue = (call: Call, card: Card, instruction?: string): Promise<PublicSnapshot> =>
   call<RegenerationPreflight>('preflightRegeneration', startInput(card, instruction))
     .then(p => call<PublicSnapshot>('regenerateCard', { ...startInput(card, instruction), preflightId: p.preflightId }));
+const queueRewriteAnyway = (call: Call, card: Card, requestId: string): Promise<PublicSnapshot> =>
+  call<RegenerationPreflight>('preflightRewriteAnyway', { id: card.id, requestId })
+    .then(p => call<PublicSnapshot>('rewriteAnyway', { id: card.id, requestId, preflightId: p.preflightId }));
 
 async function fixture(run: (host: FakeHost, directory: string, state: State) => Promise<void>, cards: Card[] = []) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'anki-regeneration-'));
@@ -144,9 +147,9 @@ test('rewrite keeps sure-repeat evidence and can queue one override without unpr
     const skipped = await waitForJob(c, original.id, 'repeatSkipped');
     assert.equal(skipped.repeatSkip?.front, covering.front);
     await assert.rejects(c.call('send', { ids: [original.id], deck: 'Scratch' }), /Accept the replacement/);
-    const retry = byId(await c.call('rewriteAnyway', { id: original.id, requestId: skipped.requestId }), original.id).regeneration!;
+    const retry = byId(await queueRewriteAnyway(c.call, original, skipped.requestId), original.id).regeneration!;
     assert.notEqual(retry.requestId, skipped.requestId);
-    await assert.rejects(c.call('rewriteAnyway', { id: original.id, requestId: skipped.requestId }), /no longer current/);
+    await assert.rejects(c.call('rewriteAnyway', { id: original.id, requestId: skipped.requestId, preflightId: 'stale' }), /no longer current/);
     await until(() => !!workerFor(host, retry.requestId));
     const override = workerFor(host, retry.requestId);
     assert.equal((override.input as WriterInput).maxCardsPerNode, 1);
@@ -549,10 +552,130 @@ test('rewriteAnyway preserves the confirmed modelSpec across slot changes', asyn
     const skipped = await waitForJob(c, original.id, 'repeatSkipped');
 
     host.catalog.slots.strong = { model: { provider: 'scratch', id: 'free' } };
-    const retry = byId(await c.call('rewriteAnyway', { id: original.id, requestId: skipped.requestId }), original.id).regeneration!;
+    const preflight = await c.call<RegenerationPreflight>('preflightRewriteAnyway', { id: original.id, requestId: skipped.requestId });
+    assert.ok(preflight.preflightId);
+    assert.deepEqual(preflight.model, { provider: 'scratch', id: 'writer', thinkingLevel: 'medium' });
+    assert.equal(preflight.modelName, 'Writer');
+    assert.equal(preflight.followsStrongSlot, false);
+    assert.ok(preflight.inputTokens > 0 && preflight.outputTokens > 0);
+    assert.equal(preflight.estimatedCost, (preflight.inputTokens * 3 + preflight.outputTokens * 15) / 1_000_000);
+    assert.equal(host.workers.starts.length, 1);
+
+    const retry = byId(await c.call('rewriteAnyway', { id: original.id, requestId: skipped.requestId, preflightId: preflight.preflightId }), original.id).regeneration!;
     await until(() => !!workerFor(host, retry.requestId));
     assert.deepEqual(workerFor(host, retry.requestId).model, { provider: 'scratch', id: 'writer', thinkingLevel: 'medium' });
   });
+});
+
+test('preflightRewriteAnyway returns model/cost without starting a worker and rejects extra keys or unavailable confirmed models', async () => {
+  const original = makeCard();
+  const covering = makeCard({ nodeId: 'n_other', sourceSnapshot: undefined, ...replacement, back: 'Assumption A.' });
+  await withBackend([original, covering], async (host, c) => {
+    Object.assign(host.catalog.models[0], { supportedLevels: ['high'] });
+    host.catalog.slots.strong = { model: { provider: 'scratch', id: 'writer' }, thinkingLevel: 'high' };
+    const first = byId(await queue(c.call, original), original.id).regeneration!;
+    await until(() => !!workerFor(host, first.requestId));
+    host.workers.succeed(workerFor(host, first.requestId).id, { targets: [{ nodeId: 'n_a', cards: [], skipReason: 'Already covered.', earlierRepeatOf: covering.id }] });
+    const skipped = await waitForJob(c, original.id, 'repeatSkipped');
+
+    await assert.rejects(c.call('preflightRewriteAnyway', { id: original.id, requestId: skipped.requestId, extra: 1 }), /Invalid card rewrite request/);
+    await assert.rejects(c.call('preflightRewriteAnyway', { id: original.id, requestId: 'wrong-id' }), /no longer current/);
+
+    const preflight = await c.call<RegenerationPreflight>('preflightRewriteAnyway', { id: original.id, requestId: skipped.requestId });
+    assert.deepEqual(preflight.model, { provider: 'scratch', id: 'writer', thinkingLevel: 'high' });
+    assert.equal(preflight.modelName, 'Writer');
+    assert.equal(preflight.followsStrongSlot, false);
+    assert.ok(preflight.inputTokens > 0 && preflight.outputTokens > 0);
+    assert.equal(preflight.estimatedCost, (preflight.inputTokens * 3 + preflight.outputTokens * 15) / 1_000_000);
+    assert.equal(host.workers.starts.length, 1);
+
+    host.catalog.models = host.catalog.models.filter(m => m.id !== 'writer');
+    await assert.rejects(
+      c.call('preflightRewriteAnyway', { id: original.id, requestId: skipped.requestId }),
+      /confirmed model is no longer available\. Keep the original and start a new rewrite/,
+    );
+    assert.equal(host.workers.starts.length, 1);
+  });
+});
+
+test('rewriteAnyway rejects missing, wrong, replayed, stale and regenerateCard-kind preflightIds and vice versa', async () => {
+  const a = makeCard(), b = makeCard({ front: 'Second question?', back: 'Second answer.' }), cCard = makeCard({ front: 'Third question?', back: 'Third answer.' });
+  const covering = makeCard({ nodeId: 'n_other', sourceSnapshot: undefined, ...replacement, back: 'Assumption A.' });
+  await fixture(async (host, directory, state) => {
+    const store = await StateStore.open(directory);
+    const repeatSkip = { id: covering.id, front: covering.front, back: covering.back };
+    try {
+      await store.replace({
+        ...state,
+        regenerations: [
+          { cardId: a.id, requestId: 'skip-a', revision: regenerationRevision(a), instruction: '', status: 'repeatSkipped', repeatSkip, error: 'Already covered.',
+            modelSpec: { provider: 'scratch', id: 'writer' } },
+          { cardId: b.id, requestId: 'skip-b', revision: regenerationRevision(b), instruction: '', status: 'repeatSkipped', repeatSkip, error: 'Already covered.',
+            modelSpec: { provider: 'scratch', id: 'writer' } },
+        ],
+      });
+    } finally { await store.close(); }
+    const c = host.context(directory), close = await activate(c.ctx);
+    try {
+      const regenPreflight = await c.call<RegenerationPreflight>('preflightRegeneration', startInput(cCard));
+      const pA = await c.call<RegenerationPreflight>('preflightRewriteAnyway', { id: a.id, requestId: 'skip-a' });
+
+      await assert.rejects(c.call('rewriteAnyway', { id: a.id, requestId: 'skip-a' }), /Confirm the rewrite again/);
+      await assert.rejects(c.call('rewriteAnyway', { id: a.id, requestId: 'skip-a', preflightId: 'unknown-id' }), /Confirm the rewrite again/);
+      await assert.rejects(c.call('rewriteAnyway', { id: a.id, requestId: 'skip-a', preflightId: regenPreflight.preflightId }), /Confirm the rewrite again/);
+      await assert.rejects(c.call('regenerateCard', { ...startInput(cCard), preflightId: pA.preflightId }), /Confirm the rewrite again/);
+      await assert.rejects(c.call('rewriteAnyway', { id: b.id, requestId: 'skip-b', preflightId: pA.preflightId }), /rewrite estimate is out of date/);
+
+      await c.call('generationSettings', { writerNotes: 'State units explicitly.' });
+      await assert.rejects(c.call('rewriteAnyway', { id: a.id, requestId: 'skip-a', preflightId: pA.preflightId }), /rewrite estimate is out of date/);
+
+      const freshA = await c.call<RegenerationPreflight>('preflightRewriteAnyway', { id: a.id, requestId: 'skip-a' });
+      const retry = byId(await c.call('rewriteAnyway', { id: a.id, requestId: 'skip-a', preflightId: freshA.preflightId }), a.id).regeneration!;
+      await until(() => !!workerFor(host, retry.requestId));
+
+      // Consumed preflight was deleted and cannot be replayed against either card.
+      await assert.rejects(c.call('rewriteAnyway', { id: b.id, requestId: 'skip-b', preflightId: freshA.preflightId }), /Confirm the rewrite again/);
+      await assert.rejects(c.call('rewriteAnyway', { id: a.id, requestId: 'skip-a', preflightId: freshA.preflightId }), /no longer current/);
+    } finally { await close(); }
+  }, [a, b, cCard, covering]);
+});
+
+test('a persisted legacy repeatSkipped record without modelSpec gets confirmed and carries confirmed modelSpec across slot changes', async () => {
+  const original = makeCard();
+  const covering = makeCard({ nodeId: 'n_other', sourceSnapshot: undefined, ...replacement, back: 'Assumption A.' });
+  await fixture(async (host, directory, state) => {
+    Object.assign(host.catalog.models[0], { supportedLevels: ['high'] });
+    host.catalog.slots.strong = { model: { provider: 'scratch', id: 'writer' }, thinkingLevel: 'high' };
+    const store = await StateStore.open(directory);
+    try {
+      await store.replace({
+        ...state,
+        regenerations: [{
+          cardId: original.id, requestId: 'legacy-skip', revision: regenerationRevision(original), instruction: 'Keep it brief.',
+          status: 'repeatSkipped', repeatSkip: { id: covering.id, front: covering.front, back: covering.back }, error: 'Already covered.',
+        }],
+      });
+    } finally { await store.close(); }
+    const c = host.context(directory), close = await activate(c.ctx);
+    try {
+      const preflight = await c.call<RegenerationPreflight>('preflightRewriteAnyway', { id: original.id, requestId: 'legacy-skip' });
+      assert.deepEqual(preflight.model, { provider: 'scratch', id: 'writer', thinkingLevel: 'high' });
+      assert.equal(preflight.modelName, 'Writer');
+      assert.equal(preflight.followsStrongSlot, true);
+      assert.ok(preflight.inputTokens > 0 && preflight.outputTokens > 0);
+      assert.equal(preflight.estimatedCost, (preflight.inputTokens * 3 + preflight.outputTokens * 15) / 1_000_000);
+      assert.equal(host.workers.starts.length, 0);
+
+      host.catalog.slots.strong = { model: { provider: 'scratch', id: 'free' } };
+      const retry = byId(await c.call('rewriteAnyway', { id: original.id, requestId: 'legacy-skip', preflightId: preflight.preflightId }), original.id).regeneration!;
+      await until(() => !!workerFor(host, retry.requestId));
+      assert.deepEqual(workerFor(host, retry.requestId).model, { provider: 'scratch', id: 'writer', thinkingLevel: 'high' });
+
+      const persisted = JSON.parse(await readFile(path.join(directory, 'state.json'), 'utf8')) as State;
+      const savedRetry = persisted.regenerations?.find(r => r.requestId === retry.requestId);
+      assert.deepEqual(savedRetry?.modelSpec, { provider: 'scratch', id: 'writer', thinkingLevel: 'high' });
+    } finally { await close(); }
+  }, [original, covering]);
 });
 
 test('validateRegenerations accepts absent or valid modelSpec and rejects malformed values', () => {
@@ -594,7 +717,7 @@ test('Review confirms model and cost before queueing a rewrite and sends no rege
       assert.match(dialog.textContent!, /original.*unchanged.*accept/i);
       assert.equal(calls.includes('regenerateCard'), false);
       buttonIn(dialog, 'Cancel')!.click();
-      await until(() => !window.document.querySelector('.ab-dialog'));
+      await until(() => !window.document.querySelector('.ab-dialog') && !view.querySelector('.ab-status')?.textContent);
       assert.ok(calls.includes('preflightRegeneration'));
       assert.equal(calls.includes('regenerateCard'), false);
       assert.equal(host.workers.starts.length, 0);
@@ -610,6 +733,62 @@ test('Review confirms model and cost before queueing a rewrite and sends no rege
       await until(() => !window.document.querySelector('.ab-dialog'));
       assert.equal(calls.includes('regenerateCard'), false);
       assert.equal(host.workers.starts.length, 0);
+    } finally { rendered.dispose(); controller.abort(); await window.close(); }
+  });
+});
+
+test('Review confirms model and cost before Write anyway on a skipped rewrite, cancels cleanly, and confirms with preflightId', async () => {
+  const original = makeCard({ status: 'approved' });
+  const covering = makeCard({ nodeId: 'n_other', sourceSnapshot: undefined, ...replacement, back: 'Assumption A.' });
+  await withBackend([original, covering], async (host, c) => {
+    Object.assign(host.catalog.models[0], { supportedLevels: ['high'] });
+    host.catalog.slots.strong = { model: { provider: 'scratch', id: 'writer' }, thinkingLevel: 'high' };
+    const first = byId(await queue(c.call, original), original.id).regeneration!;
+    await until(() => !!workerFor(host, first.requestId));
+    host.workers.succeed(workerFor(host, first.requestId).id, { targets: [{ nodeId: 'n_a', cards: [], skipReason: 'Already covered.', earlierRepeatOf: covering.id }] });
+    const skipped = await waitForJob(c, original.id, 'repeatSkipped');
+
+    const window = new Window(); Object.assign(globalThis, { document: window.document });
+    const view = window.document.createElement('div'), header = window.document.createElement('div');
+    window.document.body.append(view, header);
+    const controller = new AbortController();
+    const calls: Array<{ name: string; input?: unknown }> = [];
+    const ctx = {
+      call: async (name: string, input?: unknown) => { calls.push({ name, input }); return c.call(name, input); },
+      signal: controller.signal, ui: fakeUi(), onResync: () => () => {},
+    } as unknown as PluginFrontendContext;
+    const rendered = mountReview(ctx, view as unknown as HTMLElement, controller.signal, { peers: new Set(), onChanged: async () => {}, headerAside: header as unknown as HTMLElement });
+    const buttonIn = (root: { querySelectorAll(selector: string): Iterable<{ textContent: string | null; click(): void }> }, text: string) =>
+      [...root.querySelectorAll('button')].find(b => b.textContent === text);
+    try {
+      await until(() => !!buttonIn(view, 'Write anyway'));
+      buttonIn(view, 'Write anyway')!.click();
+      await until(() => !!window.document.querySelector('.ab-dialog'));
+      const dialog = window.document.querySelector('.ab-dialog')!;
+      assert.match(dialog.textContent!, /Write anyway/);
+      assert.match(dialog.textContent!, /Writer, high reasoning/);
+      assert.doesNotMatch(dialog.textContent!, /\(strong model\)/);
+      assert.match(dialog.textContent!, /About \$\d+\.\d{4}, first attempt/);
+      assert.match(dialog.textContent!, /original.*unchanged.*accept/i);
+      assert.equal(calls.some(entry => entry.name === 'rewriteAnyway'), false);
+      buttonIn(dialog, 'Cancel')!.click();
+      await until(() => !window.document.querySelector('.ab-dialog') && !view.querySelector('.ab-status')?.textContent);
+      assert.ok(calls.some(entry => entry.name === 'preflightRewriteAnyway'));
+      assert.equal(calls.some(entry => entry.name === 'rewriteAnyway'), false);
+      assert.equal(host.workers.starts.length, 1);
+
+      buttonIn(view, 'Write anyway')!.click();
+      await until(() => !!window.document.querySelector('.ab-dialog'));
+      const confirmDialogEl = window.document.querySelector('.ab-dialog')!;
+      buttonIn(confirmDialogEl, 'Write anyway')!.click();
+      await until(() => host.workers.starts.length === 2);
+      const rewriteCall = calls.find(entry => entry.name === 'rewriteAnyway');
+      assert.ok(rewriteCall);
+      const sent = rewriteCall.input as { id: string; requestId: string; preflightId?: string };
+      assert.equal(sent.id, original.id);
+      assert.equal(sent.requestId, skipped.requestId);
+      assert.equal(typeof sent.preflightId, 'string');
+      assert.ok(sent.preflightId!.length > 0);
     } finally { rendered.dispose(); controller.abort(); await window.close(); }
   });
 });

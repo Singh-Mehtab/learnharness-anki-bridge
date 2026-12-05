@@ -646,6 +646,30 @@ for (const saveWarn of [false, true]) test(`Review runs a confirmed Write anyway
   } finally { await f.dispose(); }
 });
 
+test("Review batch Write anyway dialog shows reasoning level and strong model when provided", async () => {
+  const state = fixture();
+  const ref = { generationId: "g", requestId: "r", nodeId: "n" };
+  const covering = { id: "earlier", front: "Earlier question", back: "Earlier answer" };
+  state.cards = [card(covering.id, { ...covering, status: "sent" })];
+  const generations = [{ id: ref.generationId, status: "completed", tasks: [{ requestId: ref.requestId, status: "applied",
+    input: { targets: [{ nodeId: ref.nodeId, name: "Skipped idea", earlierRepeatCandidates: [covering] }] },
+    result: { targets: [{ nodeId: ref.nodeId, cards: [], skipReason: "Same recall task.", earlierRepeatOf: covering.id }] } }] }];
+  const f = await setup({ state, handler: (name) => {
+    if (name === "snapshot") return { ...state, generations };
+    if (name === "preflightWriteAnyway") return {
+      preflightId: "override", batches: [{ nodeIds: [ref.nodeId] }],
+      model: { provider: "scratch", id: "writer", thinkingLevel: "high" }, modelName: "Writer", followsStrongSlot: true, estimatedCost: 0.0123,
+    };
+  } });
+  try {
+    const skip = f.container.querySelector(".ab-repeat-skips")!;
+    f.button("Write anyway", skip).click(); await tick();
+    assert.match(f.dialog().textContent!, /using Writer, high reasoning \(strong model\)\. Estimated first-attempt cost: \$0\.0123\./);
+    f.button("Cancel", f.dialog()).click(); await tick();
+    assert.equal(f.calls.some(c => c.name === "generate"), false);
+  } finally { await f.dispose(); }
+});
+
 test("approve and send use named calls with deck, tags and destination; an empty deck explains itself", async () => {
   const state = fixture(); state.cards = [card("a"), card("b")];
   const f = await setup({ state });

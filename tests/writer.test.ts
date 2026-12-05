@@ -343,6 +343,7 @@ test("writer instructions keep LaTeX backslashes (template-literal escapes ate t
   assert.ok(text.includes("\\(E = mc^2\\)"));
   assert.ok(text.includes("\\(\\bar{x} = {{blank}}\\)"));
   assert.ok(text.includes("\\frac{1}{n} \\sum_{i=1}^{n} x_i"));
+  assert.ok(text.includes("In prose: the back is Markdown; if it contains maths, it carries its own complete \\(...\\) delimiters. Example:"));
 });
 
 // #54: Writer notes go after the quoted input, as the learner's preferences below the built-in rules.

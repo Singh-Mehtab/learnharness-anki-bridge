@@ -11,7 +11,7 @@ import { currentRepeat, repeatReference } from '../generation/repeat-reference.t
 import { assertDistinctReplacement, prepareRegeneration } from './request.ts';
 import { canRegenerate, regenerationRevision, REWRITE_INSTRUCTION_LIMIT, type Regeneration, type Replacement } from './types.ts';
 
-export const REGENERATION_OPERATIONS = ['preflightRegeneration', 'regenerateCard', 'acceptRegeneration', 'keepOriginalCard', 'retryRegenerationResult', 'rewriteAnyway'] as const;
+export const REGENERATION_OPERATIONS = ['preflightRegeneration', 'regenerateCard', 'acceptRegeneration', 'keepOriginalCard', 'retryRegenerationResult', 'preflightRewriteAnyway', 'rewriteAnyway'] as const;
 type Operation = typeof REGENERATION_OPERATIONS[number];
 export interface RegenerationPreflight {
   preflightId: string;
@@ -22,13 +22,9 @@ export interface RegenerationPreflight {
   outputTokens: number;
   estimatedCost: number | null;
 }
-interface StoredPreflight {
-  cardId: string;
-  revision: string;
-  instruction: string;
-  spec: PluginModelSpec;
-  settings: string;
-}
+type StoredPreflight =
+  | { kind: 'regenerate'; cardId: string; revision: string; instruction: string; spec: PluginModelSpec; settings: string }
+  | { kind: 'rewriteAnyway'; cardId: string; requestId: string; revision: string; spec: PluginModelSpec; settings: string };
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 const activeRequest = (r: Regeneration) => r.status === 'queued' || r.status === 'running';
 const binding = (id: string, { input, prompt }: PluginWorkerStartOptions) =>
@@ -87,43 +83,71 @@ export class RegenerationService {
     }
     return instruction;
   }
-  async command(name: 'preflightRegeneration', input: unknown): Promise<RegenerationPreflight>;
-  async command(name: Exclude<Operation, 'preflightRegeneration'>, input: unknown): Promise<PublicSnapshot>;
+  private storePreflight(preflightId: string, entry: StoredPreflight, model: ReturnType<typeof prepareRegeneration>['model'],
+    inputTokens: number, outputTokens: number, followsStrongSlot: boolean): RegenerationPreflight {
+    if (this.preflights.size >= 32) this.preflights.delete(this.preflights.keys().next().value!);
+    this.preflights.set(preflightId, entry);
+    return {
+      preflightId,
+      model: { ...entry.spec },
+      modelName: model.name,
+      followsStrongSlot,
+      inputTokens,
+      outputTokens,
+      estimatedCost: model.cost ? (inputTokens * model.cost.input + outputTokens * model.cost.output) / 1_000_000 : null,
+    };
+  }
+  async command(name: 'preflightRegeneration' | 'preflightRewriteAnyway', input: unknown): Promise<RegenerationPreflight>;
+  async command(name: Exclude<Operation, 'preflightRegeneration' | 'preflightRewriteAnyway'>, input: unknown): Promise<PublicSnapshot>;
   async command(name: Operation, input: unknown): Promise<PublicSnapshot | RegenerationPreflight>;
   async command(name: Operation, input: unknown): Promise<PublicSnapshot | RegenerationPreflight> {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Expected a card rewrite request.');
     const value = input as Record<string, unknown>;
     const allowed = name === 'preflightRegeneration' ? ['id', 'revision', 'instruction']
       : name === 'regenerateCard' ? ['id', 'revision', 'instruction', 'preflightId']
+      : name === 'rewriteAnyway' ? ['id', 'requestId', 'preflightId']
       : ['id', 'requestId'];
     if (typeof value.id !== 'string' || Object.keys(value).some(k => !allowed.includes(k))) throw new Error('Invalid card rewrite request.');
-    if (name === 'preflightRegeneration') {
+    if (name === 'preflightRegeneration' || name === 'preflightRewriteAnyway') {
       this.active();
       const catalog = await this.ctx.inference.catalog();
       return this.delivery.exclusive(async () => {
         this.active();
         const state = this.store.snapshot(), card = state.cards.find(c => c.id === value.id);
         if (!card) throw new Error('Card not found.');
-        if (state.regenerations?.some(r => r.cardId === card.id)) throw new Error('This card already has a rewrite request.');
-        if (!canRegenerate(card)) throw new Error('Only an unsent draft with no unresolved delivery can be rewritten.');
-        const revision = regenerationRevision(card);
-        if (value.revision !== revision) throw new Error('This card changed. Refresh Review and start a new rewrite.');
-        const instruction = this.parseInstruction(value.instruction);
+        const settings = JSON.stringify(state.generationSettings);
         const preflightId = randomUUID();
+        if (name === 'preflightRegeneration') {
+          if (state.regenerations?.some(r => r.cardId === card.id)) throw new Error('This card already has a rewrite request.');
+          if (!canRegenerate(card)) throw new Error('Only an unsent draft with no unresolved delivery can be rewritten.');
+          const revision = regenerationRevision(card);
+          if (value.revision !== revision) throw new Error('This card changed. Refresh Review and start a new rewrite.');
+          const instruction = this.parseInstruction(value.instruction);
+          const { model, spec, inputTokens, outputAllowance } = prepareRegeneration(
+            state, card, { cardId: card.id, requestId: preflightId, revision, instruction, status: 'queued' }, catalog,
+          );
+          return this.storePreflight(
+            preflightId,
+            { kind: 'regenerate', cardId: card.id, revision, instruction, spec, settings },
+            model, inputTokens, outputAllowance, !state.generationSettings.model,
+          );
+        }
+        const current = state.regenerations?.find(r => r.cardId === card.id);
+        if (!current || current.requestId !== value.requestId) throw new Error('This rewrite is no longer current. Refresh Review.');
+        if (current.status !== 'repeatSkipped' || !canRegenerate(card) || regenerationRevision(card) !== current.revision) {
+          throw new Error('This rewrite cannot be retried. Refresh Review.');
+        }
         const { model, spec, inputTokens, outputAllowance } = prepareRegeneration(
-          state, card, { cardId: card.id, requestId: preflightId, revision, instruction, status: 'queued' }, catalog,
+          state, card,
+          { cardId: card.id, requestId: preflightId, revision: current.revision, instruction: current.instruction, status: 'queued', writeAnyway: true,
+            ...(current.modelSpec ? { modelSpec: current.modelSpec } : {}) },
+          catalog,
         );
-        if (this.preflights.size >= 32) this.preflights.delete(this.preflights.keys().next().value!);
-        this.preflights.set(preflightId, { cardId: card.id, revision, instruction, spec, settings: JSON.stringify(state.generationSettings) });
-        return {
+        return this.storePreflight(
           preflightId,
-          model: spec,
-          modelName: model.name,
-          followsStrongSlot: !state.generationSettings.model,
-          inputTokens,
-          outputTokens: outputAllowance,
-          estimatedCost: model.cost ? (inputTokens * model.cost.input + outputAllowance * model.cost.output) / 1_000_000 : null,
-        };
+          { kind: 'rewriteAnyway', cardId: card.id, requestId: current.requestId, revision: current.revision, spec, settings },
+          model, inputTokens, outputAllowance, !current.modelSpec && !state.generationSettings.model,
+        );
       });
     }
     return this.delivery.exclusive(async () => {
@@ -136,7 +160,7 @@ export class RegenerationService {
         if (!canRegenerate(card)) throw new Error('Only an unsent draft with no unresolved delivery can be rewritten.');
         const preflightId = typeof value.preflightId === 'string' ? value.preflightId : undefined;
         const preflight = preflightId ? this.preflights.get(preflightId) : undefined;
-        if (!preflight) throw new Error('Confirm the rewrite again.');
+        if (!preflight || preflight.kind !== 'regenerate') throw new Error('Confirm the rewrite again.');
         const revision = regenerationRevision(card);
         const instruction = this.parseInstruction(value.instruction);
         if (preflight.cardId !== card.id || preflight.revision !== revision || preflight.revision !== value.revision
@@ -150,10 +174,17 @@ export class RegenerationService {
         if (!current || current.requestId !== value.requestId) throw new Error('This rewrite is no longer current. Refresh Review.');
         if (name === 'rewriteAnyway') {
           if (current.status !== 'repeatSkipped' || !canRegenerate(card) || regenerationRevision(card) !== current.revision) throw new Error('This rewrite cannot be retried. Refresh Review.');
+          const preflightId = typeof value.preflightId === 'string' ? value.preflightId : undefined;
+          const preflight = preflightId ? this.preflights.get(preflightId) : undefined;
+          if (!preflight || preflight.kind !== 'rewriteAnyway') throw new Error('Confirm the rewrite again.');
+          if (preflight.cardId !== card.id || preflight.requestId !== current.requestId || preflight.revision !== current.revision
+            || preflight.settings !== JSON.stringify(state.generationSettings)) {
+            throw new Error('The rewrite estimate is out of date. Queue the rewrite again.');
+          }
           const retry: Regeneration = { cardId: card.id, requestId: randomUUID(), revision: current.revision, instruction: current.instruction, status: 'queued', writeAnyway: true,
-            ...(current.modelSpec ? { modelSpec: { ...current.modelSpec } } : {}) };
+            modelSpec: { ...preflight.spec } };
           try { await this.delivery.save(s => { s.regenerations = [...s.regenerations!.filter(r => r.requestId !== current.requestId), retry]; }); }
-          finally { if (this.find(retry.requestId)) this.kick(); }
+          finally { if (this.find(retry.requestId)) { this.preflights.delete(preflightId!); this.kick(); } }
         } else if (name === 'retryRegenerationResult') {
           if (current.status !== 'resultPending') throw new Error('This rewrite has no result waiting to be saved.');
           const worker = this.worker(current);
