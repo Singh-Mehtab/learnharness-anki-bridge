@@ -16,6 +16,7 @@ export interface Regeneration extends RegenerationReview {
   revision: string;
   instruction: string;
   modelSpec?: { provider: string; id: string; thinkingLevel?: string };
+  confirmedInputTokens?: number;
   workerBinding?: string;
   writeAnyway?: true;
 }
@@ -43,6 +44,7 @@ export function validateRegenerations(value: unknown, cardIds: ReadonlySet<strin
       || r.error !== undefined && typeof r.error !== 'string'
       || !['queued', 'running', 'ready', 'repeatSkipped', 'resultPending', 'failed'].includes(r.status)
       || r.writeAnyway !== undefined && r.writeAnyway !== true
+      || r.confirmedInputTokens !== undefined && (!Number.isSafeInteger(r.confirmedInputTokens) || r.confirmedInputTokens <= 0)
       || ((r.status === 'repeatSkipped') !== (r.repeatSkip !== undefined))
       || r.workerBinding !== undefined && (typeof r.workerBinding !== 'string' || !/^[\da-f]{64}$/.test(r.workerBinding))
       || (['running', 'ready', 'resultPending'].includes(r.status) && !r.workerBinding)

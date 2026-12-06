@@ -11,7 +11,7 @@ import { DeliveryService, type PublicSnapshot } from '../src/anki/delivery.ts';
 import { initialState, StateStore, type Card, type State } from '../src/anki/state.ts';
 import { GenerationService } from '../src/generation/service.ts';
 import { prepareRegeneration } from '../src/regeneration/request.ts';
-import { RegenerationService, type RegenerationPreflight } from '../src/regeneration/service.ts';
+import { RegenerationService, REWRITE_INPUT_GROWTH_FACTOR, type RegenerationPreflight } from '../src/regeneration/service.ts';
 import { regenerationRevision, validateRegenerations } from '../src/regeneration/types.ts';
 import { mountReview } from '../src/review-ui.ts';
 import type { DraftCard, WriterInput } from '../src/writer/types.ts';
@@ -791,4 +791,155 @@ test('Review confirms model and cost before Write anyway on a skipped rewrite, c
       assert.ok(sent.preflightId!.length > 0);
     } finally { rendered.dispose(); controller.abort(); await window.close(); }
   });
+});
+
+test('queued rewrite fails without starting a worker if a sibling edit grows the prompt beyond the confirmed margin', async () => {
+  const blocker = makeCard({ nodeId: 'n_b', nodeName: 'Beta', sourceSnapshot: undefined, front: 'Blocker cue?', back: 'Blocker answer.' });
+  const target = makeCard();
+  const sibling = makeCard({ front: 'What follows from alpha under A?', back: 'Beta.' });
+  await withBackend([blocker, target, sibling], async (host, c) => {
+    assert.equal(REWRITE_INPUT_GROWTH_FACTOR, 1.25);
+    const first = byId(await queue(c.call, blocker), blocker.id).regeneration!;
+    await until(() => !!workerFor(host, first.requestId));
+    assert.equal(host.workers.starts.length, 1);
+
+    const second = byId(await queue(c.call, target), target.id).regeneration!;
+    assert.equal((await waitForJob(c, target.id, 'queued')).requestId, second.requestId);
+
+    await c.call('edit', { id: sibling.id, front: sibling.front, back: 'Long sibling explanation. '.repeat(2000), extra: '' });
+    host.workers.succeed(workerFor(host, first.requestId).id, { targets: [{ nodeId: 'n_b', cards: [replacement] }] });
+
+    const failed = await waitForJob(c, target.id, 'failed');
+    assert.equal(
+      failed.error,
+      'This rewrite now needs a larger prompt than the estimate you confirmed. Keep the original, then queue the rewrite again to see a new estimate.',
+    );
+    assert.equal(host.workers.starts.length, 1);
+  });
+});
+
+test('a small sibling edit within the confirmed margin still dispatches, and a grown rewrite does not stall later queued jobs', async () => {
+  const blocker = makeCard({ nodeId: 'n_b', nodeName: 'Beta', sourceSnapshot: undefined, front: 'Blocker cue?', back: 'Blocker answer.' });
+  const grown = makeCard();
+  const grownSibling = makeCard({ front: 'Alpha sibling?', back: 'Short.' });
+  const within = makeCard({ nodeId: 'n_c', nodeName: 'Gamma', sourceSnapshot: undefined, front: 'Gamma cue?', back: 'Gamma answer.' });
+  const withinSibling = makeCard({ nodeId: 'n_c', nodeName: 'Gamma', sourceSnapshot: undefined, front: 'Gamma sibling?', back: 'Original.' });
+  await withBackend([blocker, grown, grownSibling, within, withinSibling], async (host, c) => {
+    const first = byId(await queue(c.call, blocker), blocker.id).regeneration!;
+    await until(() => !!workerFor(host, first.requestId));
+    const grownJob = byId(await queue(c.call, grown), grown.id).regeneration!;
+    const withinJob = byId(await queue(c.call, within), within.id).regeneration!;
+    assert.equal((await waitForJob(c, grown.id, 'queued')).requestId, grownJob.requestId);
+    assert.equal((await waitForJob(c, within.id, 'queued')).requestId, withinJob.requestId);
+
+    await c.call('edit', { id: grownSibling.id, front: grownSibling.front, back: 'Long sibling explanation. '.repeat(2000), extra: '' });
+    await c.call('edit', { id: withinSibling.id, front: withinSibling.front, back: 'Original, slightly clarified.', extra: '' });
+    host.workers.succeed(workerFor(host, first.requestId).id, { targets: [{ nodeId: 'n_b', cards: [replacement] }] });
+
+    const failed = await waitForJob(c, grown.id, 'failed');
+    assert.equal(
+      failed.error,
+      'This rewrite now needs a larger prompt than the estimate you confirmed. Keep the original, then queue the rewrite again to see a new estimate.',
+    );
+    await until(() => !!workerFor(host, withinJob.requestId));
+    assert.equal(workerFor(host, grownJob.requestId), undefined);
+    assert.equal(host.workers.starts.length, 2);
+    assert.match(workerFor(host, withinJob.requestId).prompt, /Original, slightly clarified\./);
+  });
+});
+
+test('the prompt-growth guard applies to a confirmed Write anyway retry', async () => {
+  const blocker = makeCard({ nodeId: 'n_b', nodeName: 'Beta', sourceSnapshot: undefined, front: 'Blocker cue?', back: 'Blocker answer.' });
+  const original = makeCard();
+  const sibling = makeCard({ front: 'Alpha sibling?', back: 'Short.' });
+  const covering = makeCard({ nodeId: 'n_other', sourceSnapshot: undefined, ...replacement, back: 'Assumption A.' });
+  await withBackend([blocker, original, sibling, covering], async (host, c) => {
+    const initial = byId(await queue(c.call, original), original.id).regeneration!;
+    await until(() => !!workerFor(host, initial.requestId));
+    host.workers.succeed(workerFor(host, initial.requestId).id, { targets: [{ nodeId: 'n_a', cards: [], skipReason: 'Already covered.', earlierRepeatOf: covering.id }] });
+    const skipped = await waitForJob(c, original.id, 'repeatSkipped');
+
+    const blockJob = byId(await queue(c.call, blocker), blocker.id).regeneration!;
+    await until(() => !!workerFor(host, blockJob.requestId));
+    assert.equal(host.workers.starts.length, 2);
+
+    const retry = byId(await queueRewriteAnyway(c.call, original, skipped.requestId), original.id).regeneration!;
+    assert.equal((await waitForJob(c, original.id, 'queued')).requestId, retry.requestId);
+
+    await c.call('edit', { id: sibling.id, front: sibling.front, back: 'Long sibling explanation. '.repeat(2000), extra: '' });
+    host.workers.succeed(workerFor(host, blockJob.requestId).id, { targets: [{ nodeId: 'n_b', cards: [replacement] }] });
+
+    const failed = await waitForJob(c, original.id, 'failed');
+    assert.equal(
+      failed.error,
+      'This rewrite now needs a larger prompt than the estimate you confirmed. Keep the original, then queue the rewrite again to see a new estimate.',
+    );
+    assert.equal(host.workers.starts.length, 2);
+  });
+});
+
+test('regenerateCard and rewriteAnyway persist confirmedInputTokens equal to preflight inputTokens, and legacy queued records still dispatch', async () => {
+  const original = makeCard();
+  const covering = makeCard({ nodeId: 'n_other', sourceSnapshot: undefined, ...replacement, back: 'Assumption A.' });
+  const legacyCard = makeCard({ nodeId: 'n_c', nodeName: 'Gamma', sourceSnapshot: undefined, front: 'Gamma cue?', back: 'Gamma answer.' });
+  const legacySibling = makeCard({ nodeId: 'n_c', nodeName: 'Gamma', sourceSnapshot: undefined, front: 'Gamma sibling?', back: 'Long sibling explanation. '.repeat(2000) });
+  await fixture(async (host, directory) => {
+    const store = await StateStore.open(directory), c = host.context(directory), delivery = new DeliveryService(store);
+    const rewrite = new RegenerationService(c.ctx, store, delivery);
+    const call = rewrite.command.bind(rewrite) as Call;
+    try {
+      await rewrite.activate();
+
+      const p1 = await call<RegenerationPreflight>('preflightRegeneration', startInput(original));
+      const prepared1 = prepareRegeneration(
+        store.snapshot(), original,
+        { cardId: original.id, requestId: 'check-1', revision: regenerationRevision(original), instruction: '', status: 'queued', modelSpec: p1.model },
+        host.catalog as never,
+      );
+      assert.equal(p1.inputTokens, prepared1.inputTokens);
+      assert.ok(((prepared1.options.input as WriterInput).targets[0].earlierRepeatCandidates?.length ?? 0) > 0);
+
+      const first = byId(await call('regenerateCard', { ...startInput(original), preflightId: p1.preflightId }), original.id).regeneration!;
+      await until(() => !!workerFor(host, first.requestId));
+      const savedAfterRegenerate = JSON.parse(await readFile(path.join(directory, 'state.json'), 'utf8')) as State;
+      assert.equal(savedAfterRegenerate.regenerations?.find(r => r.requestId === first.requestId)?.confirmedInputTokens, p1.inputTokens);
+
+      host.workers.succeed(workerFor(host, first.requestId).id, { targets: [{ nodeId: 'n_a', cards: [], skipReason: 'Already covered.', earlierRepeatOf: covering.id }] });
+      await until(() => byId(delivery.snapshot(), original.id).regeneration?.status === 'repeatSkipped');
+
+      const p2 = await call<RegenerationPreflight>('preflightRewriteAnyway', { id: original.id, requestId: first.requestId });
+      const prepared2 = prepareRegeneration(
+        store.snapshot(), original,
+        { cardId: original.id, requestId: 'check-2', revision: regenerationRevision(original), instruction: '', status: 'queued', writeAnyway: true, modelSpec: p2.model },
+        host.catalog as never,
+      );
+      assert.equal(p2.inputTokens, prepared2.inputTokens);
+
+      const retry = byId(await call('rewriteAnyway', { id: original.id, requestId: first.requestId, preflightId: p2.preflightId }), original.id).regeneration!;
+      await until(() => !!workerFor(host, retry.requestId));
+      const savedAfterRetry = JSON.parse(await readFile(path.join(directory, 'state.json'), 'utf8')) as State;
+      assert.equal(savedAfterRetry.regenerations?.find(r => r.requestId === retry.requestId)?.confirmedInputTokens, p2.inputTokens);
+
+      // Inject a legacy queued record without confirmedInputTokens while retry is running; it must still dispatch.
+      await delivery.exclusive(async () => {
+        await delivery.save(s => {
+          s.regenerations!.push({ cardId: legacyCard.id, requestId: 'legacy-queued', revision: regenerationRevision(legacyCard), instruction: '', status: 'queued' });
+        });
+      });
+      host.workers.succeed(workerFor(host, retry.requestId).id, result());
+      await until(() => !!workerFor(host, 'legacy-queued'));
+      assert.equal(workerFor(host, 'legacy-queued').requestId, 'legacy-queued');
+    } finally { await rewrite.close(); await delivery.close(); }
+  }, [original, covering, legacyCard, legacySibling]);
+});
+
+test('validateRegenerations accepts absent or valid confirmedInputTokens and rejects invalid values', () => {
+  const card = makeCard(), ids = new Set([card.id]);
+  const base = { cardId: card.id, requestId: 'req-1', revision: regenerationRevision(card), instruction: '', status: 'queued' };
+  assert.doesNotThrow(() => validateRegenerations([base], ids));
+  assert.doesNotThrow(() => validateRegenerations([{ ...base, confirmedInputTokens: 1 }], ids));
+  assert.doesNotThrow(() => validateRegenerations([{ ...base, confirmedInputTokens: 2500 }], ids));
+  for (const confirmedInputTokens of [0, -1, -50, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1, '100', null, true, {}]) {
+    assert.throws(() => validateRegenerations([{ ...base, confirmedInputTokens }], ids), /Invalid card regeneration state/);
+  }
 });

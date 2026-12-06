@@ -12,6 +12,7 @@ import { assertDistinctReplacement, prepareRegeneration } from './request.ts';
 import { canRegenerate, regenerationRevision, REWRITE_INSTRUCTION_LIMIT, type Regeneration, type Replacement } from './types.ts';
 
 export const REGENERATION_OPERATIONS = ['preflightRegeneration', 'regenerateCard', 'acceptRegeneration', 'keepOriginalCard', 'retryRegenerationResult', 'preflightRewriteAnyway', 'rewriteAnyway'] as const;
+export const REWRITE_INPUT_GROWTH_FACTOR = 1.25;
 type Operation = typeof REGENERATION_OPERATIONS[number];
 export interface RegenerationPreflight {
   preflightId: string;
@@ -23,8 +24,8 @@ export interface RegenerationPreflight {
   estimatedCost: number | null;
 }
 type StoredPreflight =
-  | { kind: 'regenerate'; cardId: string; revision: string; instruction: string; spec: PluginModelSpec; settings: string }
-  | { kind: 'rewriteAnyway'; cardId: string; requestId: string; revision: string; spec: PluginModelSpec; settings: string };
+  | { kind: 'regenerate'; cardId: string; revision: string; instruction: string; spec: PluginModelSpec; settings: string; inputTokens: number }
+  | { kind: 'rewriteAnyway'; cardId: string; requestId: string; revision: string; spec: PluginModelSpec; settings: string; inputTokens: number };
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 const activeRequest = (r: Regeneration) => r.status === 'queued' || r.status === 'running';
 const binding = (id: string, { input, prompt }: PluginWorkerStartOptions) =>
@@ -84,7 +85,7 @@ export class RegenerationService {
     return instruction;
   }
   private storePreflight(preflightId: string, entry: StoredPreflight, model: ReturnType<typeof prepareRegeneration>['model'],
-    inputTokens: number, outputTokens: number, followsStrongSlot: boolean): RegenerationPreflight {
+    outputTokens: number, followsStrongSlot: boolean): RegenerationPreflight {
     if (this.preflights.size >= 32) this.preflights.delete(this.preflights.keys().next().value!);
     this.preflights.set(preflightId, entry);
     return {
@@ -92,9 +93,9 @@ export class RegenerationService {
       model: { ...entry.spec },
       modelName: model.name,
       followsStrongSlot,
-      inputTokens,
+      inputTokens: entry.inputTokens,
       outputTokens,
-      estimatedCost: model.cost ? (inputTokens * model.cost.input + outputTokens * model.cost.output) / 1_000_000 : null,
+      estimatedCost: model.cost ? (entry.inputTokens * model.cost.input + outputTokens * model.cost.output) / 1_000_000 : null,
     };
   }
   async command(name: 'preflightRegeneration' | 'preflightRewriteAnyway', input: unknown): Promise<RegenerationPreflight>;
@@ -128,8 +129,8 @@ export class RegenerationService {
           );
           return this.storePreflight(
             preflightId,
-            { kind: 'regenerate', cardId: card.id, revision, instruction, spec, settings },
-            model, inputTokens, outputAllowance, !state.generationSettings.model,
+            { kind: 'regenerate', cardId: card.id, revision, instruction, spec, settings, inputTokens },
+            model, outputAllowance, !state.generationSettings.model,
           );
         }
         const current = state.regenerations?.find(r => r.cardId === card.id);
@@ -145,8 +146,8 @@ export class RegenerationService {
         );
         return this.storePreflight(
           preflightId,
-          { kind: 'rewriteAnyway', cardId: card.id, requestId: current.requestId, revision: current.revision, spec, settings },
-          model, inputTokens, outputAllowance, !current.modelSpec && !state.generationSettings.model,
+          { kind: 'rewriteAnyway', cardId: card.id, requestId: current.requestId, revision: current.revision, spec, settings, inputTokens },
+          model, outputAllowance, !current.modelSpec && !state.generationSettings.model,
         );
       });
     }
@@ -167,7 +168,7 @@ export class RegenerationService {
           || preflight.instruction !== instruction || preflight.settings !== JSON.stringify(state.generationSettings)) {
           throw new Error('The rewrite estimate is out of date. Queue the rewrite again.');
         }
-        const request: Regeneration = { cardId: card.id, requestId: randomUUID(), revision, instruction, status: 'queued', modelSpec: { ...preflight.spec } };
+        const request: Regeneration = { cardId: card.id, requestId: randomUUID(), revision, instruction, status: 'queued', modelSpec: { ...preflight.spec }, confirmedInputTokens: preflight.inputTokens };
         try { await this.delivery.save(s => { (s.regenerations ??= []).push(request); }); }
         finally { if (this.find(request.requestId)) { this.preflights.delete(preflightId!); this.kick(); } }
       } else {
@@ -182,7 +183,7 @@ export class RegenerationService {
             throw new Error('The rewrite estimate is out of date. Queue the rewrite again.');
           }
           const retry: Regeneration = { cardId: card.id, requestId: randomUUID(), revision: current.revision, instruction: current.instruction, status: 'queued', writeAnyway: true,
-            modelSpec: { ...preflight.spec } };
+            modelSpec: { ...preflight.spec }, confirmedInputTokens: preflight.inputTokens };
           try { await this.delivery.save(s => { s.regenerations = [...s.regenerations!.filter(r => r.requestId !== current.requestId), retry]; }); }
           finally { if (this.find(retry.requestId)) { this.preflights.delete(preflightId!); this.kick(); } }
         } else if (name === 'retryRegenerationResult') {
@@ -240,7 +241,14 @@ export class RegenerationService {
           if (r?.status !== 'queued') return;
           const card = state.cards.find(c => c.id === r.cardId)!;
           if (!canRegenerate(card) || regenerationRevision(card) !== r.revision) throw new Error('The original changed. Start a new rewrite.');
-          const { definitionId, options } = prepareRegeneration(state, card, r, catalog);
+          const { definitionId, options, inputTokens } = prepareRegeneration(state, card, r, catalog);
+          if (r.confirmedInputTokens !== undefined && inputTokens > Math.ceil(r.confirmedInputTokens * REWRITE_INPUT_GROWTH_FACTOR)) {
+            await this.patch(r, {
+              status: 'failed',
+              error: 'This rewrite now needs a larger prompt than the estimate you confirmed. Keep the original, then queue the rewrite again to see a new estimate.',
+            });
+            return;
+          }
           await this.patch(r, { status: 'running', workerBinding: binding(definitionId, options) });
           this.active();
           return this.ctx.workers.start(definitionId, options);
