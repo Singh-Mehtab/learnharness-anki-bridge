@@ -9,7 +9,7 @@ All calls use `ctx.call`. In 0.3.0, no call silently selects a model and no sess
 | Operation | Input | Output |
 | --- | --- | --- |
 | `generationContext` | `{}` | `{nodes: [{id, name, statement}], catalog}`; catalog is the host's current model catalog |
-| `generationSettings` | Partial `{cardsPerNode, enabledKinds, model}`, or `toggleKind: {kind, enabled}` instead of `enabledKinds` | Snapshot; cap is an integer 1–4, kinds are a nonempty distinct subset of `fact`, `equation`, `why`, `steps`, `apply`, `discriminate`; model is `{provider,id}`, or `null` for the host's cheap slot. `toggleKind` switches one kind against the saved set inside the mutation fence, so Write and Settings can't undo each other's changes; it queues behind the current writer instead of failing busy, and turning off the last kind is refused |
+| `generationSettings` | Partial `{cardsPerNode, enabledKinds, model}`, or `toggleKind: {kind, enabled}` instead of `enabledKinds` | Snapshot; cap is an integer 1–4, kinds are a nonempty distinct subset of `fact`, `equation`, `why`, `steps`, `apply`, `discriminate`; model is `{provider,id}`, or `null` for the host's strong slot. `toggleKind` switches one kind against the saved set inside the mutation fence, so Write and Settings can't undo each other's changes; it queues behind the current writer instead of failing busy, and turning off the last kind is refused |
 | `preflight` | `{nodeIds: string[]}` | Preflight described below; selected IDs must be distinct, present, 1–1000 nodes |
 | `generate` | `{preflightId}` | Snapshot after durable acceptance, not completion |
 | `generationStatus` | `{}` | Snapshot, including durable task states |
@@ -17,7 +17,7 @@ All calls use `ctx.call`. In 0.3.0, no call silently selects a model and no sess
 | `retryGeneration` | `{id}` | New preflight for unfinished task nodes using the current settings, not the batch's frozen ones. Not a model call; confirm with `generate` |
 | `drop` | `{ids: string[]}` | Snapshot; only unsent editable cards may be dropped, preserving their history |
 
-Setting model to null clears the choice. The default cap is 2, with all four kinds enabled and no model selected. Model limits and costs may be null. Null limits use the writer's fixed budgets, not a fabricated limit; null cost produces no dollar estimate. Availability requires the selected model and its available provider in the catalog. No catalog defaults, slots or role pins select a model for this feature.
+Setting model to null clears the choice. The default cap is 2, with all four kinds enabled and no model selected. Model limits and costs may be null. Null limits use the writer's fixed budgets, not a fabricated limit; null cost produces no dollar estimate. Availability requires the selected model and its available provider in the catalog. In 0.3.0, no catalog defaults, slots or role pins selected a model. Since 0.7.2 a null model follows a host slot: the cheap slot through 0.9.x and the strong slot from 0.10.0. Catalog defaults and role pins are still not used.
 
 A preflight returns:
 

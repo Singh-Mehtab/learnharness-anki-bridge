@@ -1,6 +1,6 @@
 # FI-8: Cloze cards (design spec)
 
-Status: implemented for 0.9.1 on branch `feat/fi-8-cloze`, unmerged. The spec had five Sol review rounds; the round-5 fixes went straight into the implementation and are reviewed with the code. The rules in Part A may still change after more bench scoring; Part B should not depend on them.
+Status: implemented in 0.10.0 (first planned as 0.9.1). The spec had five Sol review rounds; the round-5 fixes went straight into the implementation and were reviewed with the code. In 0.10.0 the writer prompt was generalized beyond physics, so the prompt examples below differ from the shipped wording. The rules in Part A may still change after more bench scoring; Part B should not depend on them.
 
 A cloze card shows a statement with one part hidden, `[ħ] = [...]`, and reveals it on the back, `[ħ] = J s`. For short facts written in notation the learner already reads, this is shorter than a question and trains the exact form the learner meets in lectures. It is worse for named equations, for answers that need a question to set the context, and for any statement where the visible text gives the hidden part away.
 
@@ -58,7 +58,7 @@ A card may be cloze only when all of these hold.
 - The question needs context to say which answer is meant (a condition, a convention, "when does this hold").
 - The card asks for a whole equation by name, or by what it relates.
 - Blanking would leave an ambiguous statement and fixing it would make the text longer than the question.
-- The fact is the numerical value of a constant, whether carded on request or as a conversion constant the lesson uses. The existing rule to ask for it directly (`src/writer/prompt.ts`) stays in force, so these cards are always basic ("What is \(\hbar c\) in MeV fm?"). Whether to card the value at all is still decided by the existing selection rules.
+- The fact is a lookup value, such as the numerical value of a constant, carded because the learner asked for it or the lesson treats it as essential. The prompt says to ask for it directly (`src/writer/prompt.ts`), so these cards are always basic ("What is \(\hbar c\) in MeV fm?"). Whether to card the value at all is still decided by the selection rules.
 
 ## Worked examples
 
@@ -77,7 +77,7 @@ Synthetic. The Front and Back columns are the exact `front` and `back` strings t
 | 9 | equation | `\(\lambda = {{blank}}\)` | `h/p` | Reject | Rule 4: a wavelength of what? Ambiguous in every mode. |
 | 10 | equation | `\(F = m{{blank}}\)` | `a` | Reject | Rule 3: a lone symbol, nearly given away. |
 | 11 | fact | `A function that calls itself is a {{blank}} function.` | `recursive` | Cloze in `prefer`; basic in `auto` | A term from its meaning, which the fact kind allows. One answer. "What is a function that calls itself called?" is just as clear. |
-| 12 | fact | `What is \(\hbar c\) in MeV fm?` | `\(\hbar c \approx 197\ \mathrm{MeV\,fm}\)` | Basic in every mode | Numerical value of a constant ("Prefer basic when"). |
+| 12 | fact | `What is \(\hbar c\) in MeV fm?` | `\(\hbar c \approx 197\ \mathrm{MeV\,fm}\)` | Basic in every mode | A lookup value ("Prefer basic when"). |
 | 13 | equation | `When does \(T \approx p^2/2m\) hold?` | `When \(pc \ll mc^2\) (non-relativistic).` | Basic | Needs a question; the answer is a condition. |
 | 14 | fact | `\(\vec p = \gamma m {{blank}}\)` | `\vec v` | Reject | Rule 3. Hide `\gamma m \vec v` with context instead. |
 

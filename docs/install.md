@@ -25,7 +25,9 @@ LearnHarness community plugins run local code with your app's permissions. Only 
 
 If there is no `dist/` or you find `dist/data/`, stop before moving anything.
 
-Version 0.9.1 upgrades state to schema 9 for Cloze cards. It backs up the original `state.json` under `data/state.v<old schema>.bak`. For example, upgrading from 0.9.0 creates `state.v8.bak`. A direct upgrade creates only the backup for the schema you started with. If that backup already exists with different contents, the upgrade stops without changing either file. Move the existing backup to a private location before trying again.
+Version 0.10.0 upgrades state to schema 9 for Cloze cards. It backs up the original `state.json` under `data/state.v<old schema>.bak`. For example, upgrading from 0.9.0 creates `state.v8.bak`. A direct upgrade creates only the backup for the schema you started with. If that backup already exists with different contents, the upgrade stops without changing either file. Move the existing backup to a private location before trying again.
+
+Version 0.10.0 also changes which model writes cards when the model picker in Write is blank. Earlier versions used LearnHarness's cheap model; 0.10.0 uses the strong model and its reasoning level. That usually costs more per card and uses more subscription quota. The Write and Regenerate dialogs name the model before anything runs. To keep the old behaviour, pick your cheap model in Write.
 
 When upgrading from 0.7.2, your drafts, flags, delivery records, card limit and model override carry over. Apply and Contrast move to Settings. Existing Compose cards stay readable, but Write no longer generates them.
 
@@ -40,7 +42,7 @@ When upgrading from 0.7.2, your drafts, flags, delivery records, card limit and 
 1. Install [AnkiConnect](https://git.sr.ht/~foosoft/anki-connect) in Anki Desktop via **Tools → Add-ons → Get Add-ons**, using code `2055492159`. Restart Anki and open the intended profile. For a trial, use a throwaway profile and an isolated AnkiConnect endpoint. If switching from your normal profile, wait for any sends to finish first.
 2. In the Anki Bridge settings, save the actual AnkiConnect address and optional API key. The default is `http://127.0.0.1:8765`, but your AnkiConnect may use another port. Use loopback and a trusted local service. The key is stored in plain text in `anki-bridge/data/`. Never share that directory. A blank key input keeps the saved key only while the URL stays the same. Saving a different URL clears it, so enter the key again if the new endpoint needs one. Remove saved key removes it.
 3. Test the connection, then choose Use the open profile. Pairing is specific to the URL and profile, not the deck. Do not switch profiles during a send. AnkiConnect cannot make a profile check and a write atomic.
-4. Choose ideas from a session or the whole graph, or use **Flag for Anki** in a teaching session and then **Make cards**. A flag covers all ideas LearnHarness extracts from the latest teaching reply, not a single sentence. Leave the model picker blank to use the cheap model or pick one, then press Write cards, check the estimate and press Start writing only if you want it to generate. Review and approve the cards you want, then pick a deck, check the tags and send. The bridge doesn't update or delete existing Anki notes or change their scheduling.
+4. Choose ideas from a session or the whole graph, or use **Flag for Anki** in a teaching session and then **Make cards**. A flag covers all ideas LearnHarness extracts from the latest teaching reply, not a single sentence. Leave the model picker blank to use the strong model or pick one, then press Write cards, check the estimate and press Start writing only if you want it to generate. Review and approve the cards you want, then pick a deck, check the tags and send. The bridge doesn't update or delete existing Anki notes or change their scheduling.
 
 ## Troubleshooting
 

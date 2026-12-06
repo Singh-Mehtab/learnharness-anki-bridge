@@ -17,7 +17,7 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-<p align="center"><sub>Source version 0.9.1 · <a href="https://github.com/Singh-Mehtab/learnharness-anki-bridge/releases/latest">Download</a> · AGPL-3.0</sub></p>
+<p align="center"><sub>Source version 0.10.0 · <a href="https://github.com/Singh-Mehtab/learnharness-anki-bridge/releases/latest">Download</a> · AGPL-3.0</sub></p>
 
 Anki Bridge is a community plugin for [LearnHarness](https://github.com/amosblomqvist/learnharness). Your model drafts flashcards from the ideas in your knowledge graph. You edit and approve each draft, then send it to [Anki](https://apps.ankiweb.net/) or download it as a package. Anki schedules the reviews.
 
@@ -54,7 +54,7 @@ Once the writer satisfies a flag request, it stops being included by default. Yo
 
 Tick the card types you want and set the most cards per idea. Use the **Cloze cards** slider to choose Off, Writer chooses, or Prefer cloze for Fact and Equation cards. **See examples** shows a sample card for each type.
 
-Leave the model picker blank to use LearnHarness's cheap model and its reasoning level. If you pick a model with adjustable reasoning, you can also choose its reasoning level.
+Leave the model picker blank to use LearnHarness's strong model and its reasoning level. If you pick a model with adjustable reasoning, you can also choose its reasoning level.
 
 Press **Write cards** to see an estimate: the number of model calls, the most cards it can write, a cost estimate when the model has pricing, and any ideas it will skip. The model is only called when you press **Start writing**.
 
@@ -66,7 +66,7 @@ Writing runs in the background. If a run is cancelled or a batch fails, cards fr
 
 Each draft shows its front, back and optional extra field, with maths and code rendered. Open **Idea when this card was written** to compare a card with its source. Edit, drop or approve cards one at a time, or approve all drafts once you've read them. Click **Approved** to return an unsent card to Draft. You can also write a card by hand from the **More** menu.
 
-Use **Regenerate** to ask for a different version of one unsent draft. Add an instruction if you know what needs to change. You can queue another rewrite while the first runs. The original stays put and can't be sent until you accept the replacement or keep the original.
+Use **Regenerate** to ask for a different version of one unsent draft. Add an instruction if you know what needs to change. Before the rewrite is queued, a dialog shows the model and its estimated cost, and the rewrite keeps that model even if your LearnHarness settings change while it waits. If you edit other cards for the idea in the meantime and the request grows by more than a quarter, the rewrite stops before calling the model and asks you to queue it again. You can queue another rewrite while the first runs. The original stays put and can't be sent until you accept the replacement or keep the original.
 
 Review flags possible repeats so you can compare the two cards. If the writer skips an idea or a rewrite because an earlier bridge card already covers it, use **Write anyway** to ask for one draft. Repeat warnings don't block sending.
 
@@ -97,7 +97,7 @@ After importing, press **Mark as imported** in the download panel so Anki Bridge
 | Apply | Pick the rule or method that fits a new situation | Settings, under **More card types** |
 | Contrast | Tell apart two ideas that are easy to mix up | Settings, under **More card types** |
 
-The model only writes types that fit an idea. **Why** needs supporting ideas in the graph, and **Contrast** needs a similar neighboring idea. If the model can't write a useful card for an idea, it writes none and says why. It skips the numerical values of physical constants unless you flag the idea that states the value or ask for it in a flag note.
+The model only writes types that fit an idea. **Why** needs supporting ideas in the graph, and **Contrast** needs a similar neighboring idea. If the model can't write a useful card for an idea, it writes none and says why. It skips rote lookup values, such as the exact value of a constant, unless the lesson emphasises them or you ask for them with a flag, a flag note or your Writer notes.
 
 ## Check Anki reviews
 
@@ -166,7 +166,7 @@ If you set an API key, it goes with every AnkiConnect request. By default each n
 
 - Use Basic front-and-back notes or single-blank Cloze notes. Choose a Cloze preference in Write for Fact and Equation drafts. Reversed and type-in cards are not supported.
 - Images and Mermaid diagrams cannot go in cards.
-- Card quality depends on your model, so check every draft. The writer was tuned on one lecture and has not been benchmarked on new subjects.
+- Card quality depends on your model, so check every draft. The writer was tuned mostly on physics lectures. Since 0.10.0 it has also been run on small hand-written biology, humanities, logic and programming fixtures, but those are cleaner than real lessons and only 22 ideas were compared blind.
 - Tested in daily use on macOS with LearnHarness 0.6.1, a live model and Anki, including importing downloaded packages. Windows and Linux have not been tested.
 - Sending and review checks need Anki Desktop open with AnkiConnect. Don't switch Anki profiles during a send, because AnkiConnect cannot check the profile and write in a single step.
 - An optional AnkiConnect API key is stored in plain text in the plugin's data folder.

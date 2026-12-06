@@ -30,23 +30,23 @@ async function withHost(run: (host: FakeHost, directory: string) => Promise<void
 }
 const statePath = (directory: string) => path.join(directory, 'state.json');
 
-test('preflight follows the cheap slot unless overridden, needs an available model and starts no model work', () => withHost(async (host, directory) => {
+test('preflight follows the strong slot unless overridden, needs an available model and starts no model work', () => withHost(async (host, directory) => {
   const c = host.context(directory); const close = await activate(c.ctx);
   try {
     const snap = await c.call('generationStatus');
     assert.deepEqual(snap.generationSettings, { cardsPerNode: 2, enabledKinds: ['fact', 'equation'], model: null });
-    await assert.rejects(c.call('preflight', { nodeIds: ['n_a'] }), /cheap model/);
-    // Default: the host's cheap slot with its thinking level, like core Flashcards.
+    await assert.rejects(c.call('preflight', { nodeIds: ['n_a'] }), /strong model/);
+    // Default: the host's strong slot with its thinking level.
     (host.catalog.models[0] as { supportedLevels?: string[] }).supportedLevels = ['low', 'medium'];
-    host.catalog.slots.cheap = { model: { provider: 'scratch', id: 'writer' }, thinkingLevel: 'medium' };
-    const cheap = await c.call('preflight', { nodeIds: ['n_a'] });
-    assert.deepEqual(cheap.model, { provider: 'scratch', id: 'writer', thinkingLevel: 'medium' });
-    assert.equal(cheap.followsCheapSlot, true);
-    host.catalog.slots.cheap.thinkingLevel = 'high';
+    host.catalog.slots.strong = { model: { provider: 'scratch', id: 'writer' }, thinkingLevel: 'medium' };
+    const strong = await c.call('preflight', { nodeIds: ['n_a'] });
+    assert.deepEqual(strong.model, { provider: 'scratch', id: 'writer', thinkingLevel: 'medium' });
+    assert.equal(strong.followsStrongSlot, true);
+    host.catalog.slots.strong.thinkingLevel = 'high';
     await assert.rejects(c.call('preflight', { nodeIds: ['n_a'] }), /does not support.*high/);
-    host.catalog.slots.cheap = { model: { provider: 'scratch', id: 'missing' } };
-    await assert.rejects(c.call('preflight', { nodeIds: ['n_a'] }), /cheap model slot is unavailable/);
-    host.catalog.slots.cheap = null;
+    host.catalog.slots.strong = { model: { provider: 'scratch', id: 'missing' } };
+    await assert.rejects(c.call('preflight', { nodeIds: ['n_a'] }), /strong model slot is unavailable/);
+    host.catalog.slots.strong = null;
     await assert.rejects(c.call('generationSettings', { cardsPerNode: 5 }), /1–4/);
     await assert.rejects(c.call('generationSettings', { enabledKinds: [] }), /1–4/);
     await c.call('generationSettings', { model: { provider: 'scratch', id: 'missing' } });
@@ -96,13 +96,13 @@ test('a supported pinned reasoning level survives activation and reaches the wor
   } finally { await stop(); }
 }));
 
-test('defaults carry the cheap slot’s thinking through confirmation, worker start and durable history', () => withHost(async (host, directory) => {
+test('defaults carry the strong slot’s thinking through confirmation, worker start and durable history', () => withHost(async (host, directory) => {
   const c = host.context(directory), close = await activate(c.ctx);
   try {
     (host.catalog.models[0] as { supportedLevels?: string[] }).supportedLevels = ['low', 'medium'];
-    host.catalog.slots.cheap = { model: { provider: 'scratch', id: 'writer' }, thinkingLevel: 'low' };
+    host.catalog.slots.strong = { model: { provider: 'scratch', id: 'writer' }, thinkingLevel: 'low' };
     const stale = await c.call('preflight', { nodeIds: ['n_a'] });
-    host.catalog.slots.cheap.thinkingLevel = 'medium';
+    host.catalog.slots.strong.thinkingLevel = 'medium';
     await assert.rejects(c.call('generate', { preflightId: stale.preflightId }), /stale/);
     const p = await c.call('preflight', { nodeIds: ['n_a'] });
     await c.call('generate', { preflightId: p.preflightId });
@@ -119,6 +119,31 @@ test('defaults carry the cheap slot’s thinking through confirmation, worker st
     assert.deepEqual(saved.generations[0].modelSpec, start.model);
     assert.deepEqual(saved.generations[0].tasks[0].input, input);
     assert.equal(saved.cards[0].kind, 'equation');
+  } finally { await close(); }
+}));
+
+test('preflight refuses when strong slot is unset even if cheap slot is available', () => withHost(async (host, directory) => {
+  const c = host.context(directory), close = await activate(c.ctx);
+  try {
+    host.catalog.slots.strong = null;
+    host.catalog.slots.cheap = { model: { provider: 'scratch', id: 'free' } };
+    await assert.rejects(
+      c.call('preflight', { nodeIds: ['n_a'] }),
+      { message: 'Set a strong model in LearnHarness settings, or choose a model for Anki Bridge.' },
+    );
+    assert.equal(host.workers.starts.length, 0);
+  } finally { await close(); }
+}));
+
+test('preflight uses the strong slot rather than the cheap slot when both are set', () => withHost(async (host, directory) => {
+  const c = host.context(directory), close = await activate(c.ctx);
+  try {
+    host.catalog.slots.strong = { model: { provider: 'scratch', id: 'writer' } };
+    host.catalog.slots.cheap = { model: { provider: 'scratch', id: 'free' } };
+    const p = await c.call('preflight', { nodeIds: ['n_a'] });
+    assert.deepEqual(p.model, { provider: 'scratch', id: 'writer' });
+    assert.equal(p.followsStrongSlot, true);
+    assert.equal(host.workers.starts.length, 0);
   } finally { await close(); }
 }));
 

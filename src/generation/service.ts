@@ -61,7 +61,7 @@ interface Prepared {
   binding: string;
   settings: GenerationSettings;
   model: ModelCatalogEntry;
-  /** What is sent: the override, or the host's cheap slot with its thinking level. */
+  /** What is sent: the override, or the host's strong slot with its thinking level. */
   spec: PluginModelSpec;
   batches: (Batch & { batchContextTokens?: number; flagRefs?: FlagReference[] })[];
   sources: SourceSnapshot[];
@@ -370,7 +370,7 @@ export class GenerationService {
     const outputTokens = prepared.batches.reduce((n, b) => n + b.outputAllowance, 0);
     return { preflightId: id, nodeIds: ids, backfillNodeIds, nodeCount: ids.length, maximumCards: prepared.batches.reduce((n, b) => n + b.input.targets.reduce((sum, target) => sum + capFor(target, b.input.maxCardsPerNode), 0), 0),
       inputTokens, outputTokens, estimatedCost: prepared.model.cost ? (inputTokens * prepared.model.cost.input + outputTokens * prepared.model.cost.output) / 1_000_000 : null,
-      model: prepared.spec, modelName: prepared.model.name, followsCheapSlot: !prepared.settings.model, settings: prepared.settings, skipped: prepared.skipped,
+      model: prepared.spec, modelName: prepared.model.name, followsStrongSlot: !prepared.settings.model, settings: prepared.settings, skipped: prepared.skipped,
       ...(prepared.skippedFlagRequests.length && { skippedFlagRequests: prepared.skippedFlagRequests }),
       earlierRepeatCandidateCount: prepared.batches.reduce((n, b) => n + b.input.targets.reduce((sum, t) => sum + (t.earlierRepeatCandidates?.length ?? 0), 0), 0),
       batches: prepared.batches.map(b => ({ nodeIds: b.input.targets.map(t => t.nodeId), inputTokens: b.inputTokens, outputAllowance: b.outputAllowance })) };
@@ -418,7 +418,7 @@ export class GenerationService {
           settings.enabledKinds = CORE_KINDS.filter(k => k === t.kind ? t.enabled : settings.enabledKinds.includes(k));
           if (!settings.enabledKinds.length) throw new Error('Keep at least one card type on.');
         }
-        if (!validGenerationSettings(settings)) throw new Error('Choose 1–4 cards per node, one or more available card types, a cloze setting, and a model, or null for the cheap model.');
+        if (!validGenerationSettings(settings)) throw new Error('Choose 1–4 cards per node, one or more available card types, a cloze setting, and a model, or null for the strong model.');
         if ('model' in patch && settings.model?.thinkingLevel !== undefined) {
           const { provider, id, thinkingLevel } = settings.model;
           const catalog = await this.ctx.inference.catalog(); this.active();

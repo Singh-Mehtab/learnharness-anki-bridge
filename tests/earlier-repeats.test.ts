@@ -80,7 +80,7 @@ test('findProblems accepts only the exact earlier repeat card IDs attached to ea
 async function withEarlierCards(cards: Card[], run: (host: FakeHost, context: ReturnType<FakeHost['context']>) => Promise<void>) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'anki-earlier-repeats-'));
   const host = new FakeHost(); host.nodes[0] = { id: 'n_a', name: target('n_a').name, statement: target('n_a').statement, provenance: host.nodes[0].provenance };
-  host.catalog.slots.cheap = { model: { provider: 'scratch', id: 'writer' } };
+  host.catalog.slots.strong = { model: { provider: 'scratch', id: 'writer' } };
   const c = host.context(directory);
   const realFetch = globalThis.fetch;
   globalThis.fetch = async () => { throw new Error('Historical checks must not read Anki.'); };

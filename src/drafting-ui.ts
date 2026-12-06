@@ -18,7 +18,7 @@ const CLOZE_STOPS: { value: ClozeSetting; label: string; help: string }[] = [
 interface DraftingSnapshot { generationSettings: GenerationSettings; generations: Generation[] }
 interface Preflight {
   preflightId: string; nodeCount: number; maximumCards: number; inputTokens: number; outputTokens: number;
-  estimatedCost: number | null; model: { provider: string; id: string; thinkingLevel?: string }; modelName?: string; followsCheapSlot?: boolean;
+  estimatedCost: number | null; model: { provider: string; id: string; thinkingLevel?: string }; modelName?: string; followsStrongSlot?: boolean;
   batches: Array<{ nodeIds: string[] }>; skipped: Array<{ nodeId: string; reason: string }>;
   skippedFlagRequests?: Array<{ count: number; reason: string }>;
   earlierRepeatCandidateCount?: number;
@@ -221,7 +221,7 @@ export function mountDrafting(ctx: PluginFrontendContext, ideasHost: HTMLElement
     const sent = new Set(p.batches.flatMap(b => b.nodeIds)).size;
     fact("Ideas", sent === p.nodeCount ? String(sent) : `${sent} of ${p.nodeCount} selected`);
     fact("Cards", `Up to ${p.maximumCards}`);
-    fact("Model", `${p.modelName ?? p.model.id}${p.model.thinkingLevel ? `, ${p.model.thinkingLevel} reasoning` : ""}${p.followsCheapSlot ? " (cheap model)" : ""}`);
+    fact("Model", `${p.modelName ?? p.model.id}${p.model.thinkingLevel ? `, ${p.model.thinkingLevel} reasoning` : ""}${p.followsStrongSlot ? " (strong model)" : ""}`);
     fact("Model calls", `${p.batches.length}, up to ${p.batches.length * 3} with fixes`);
     fact("Cost", p.estimatedCost === null ? "No estimate" : `About $${p.estimatedCost.toFixed(4)}, first attempt`);
     const modelInput = `Ideas, linked ideas, excerpts from source session messages, flag notes, ${p.settings?.writerNotes ? "existing cards for these ideas, and your writer notes" : "and existing cards for these ideas"}`;
@@ -353,7 +353,7 @@ export function mountDrafting(ctx: PluginFrontendContext, ideasHost: HTMLElement
       renderActivity(); return;
     }
     const settings = state.generationSettings;
-    // One optional picker (#39). Blank (null) follows the host's cheap slot, like core Flashcards.
+    // One optional picker (#39). Blank (null) follows the host's strong slot.
     const modelField = el("div", undefined, "ab-field ab-field-inline ab-model-field");
     const modelBox = el("div", undefined, "ab-model"), modelRow = el("div", undefined, "ab-model-row");
     const pin = settings.model;
@@ -370,14 +370,14 @@ export function mountDrafting(ctx: PluginFrontendContext, ideasHost: HTMLElement
         });
       } }, { signal }));
     } catch {
-      modelBox.textContent = settings.model ? "Model picker unavailable. Saved choice still applies." : "Model picker unavailable. Using the cheap model.";
+      modelBox.textContent = settings.model ? "Model picker unavailable. Saved choice still applies." : "Model picker unavailable. Using the strong model.";
     }
     // The host picker has no empty choice, so Clear is how a chosen model goes back to blank.
-    if (settings.model) widgets.push(button(ctx, modelRow, signal, { label: "Clear", variant: "ghost", size: "sm", title: "Use the cheap model", onClick: () => {
+    if (settings.model) widgets.push(button(ctx, modelRow, signal, { label: "Clear", variant: "ghost", size: "sm", title: "Use the strong model", onClick: () => {
       invalidate();
       return run(async () => { await snapshot("generationSettings", { model: null }); });
     } }));
-    if (!pin) modelField.append(el("span", "Blank uses the cheap model and its reasoning level.", "ab-muted ab-hint"));
+    if (!pin) modelField.append(el("span", "Blank uses the strong model and its reasoning level.", "ab-muted ab-hint"));
     const levelField = el("label", undefined, "ab-field ab-field-inline");
     if (pin && (modelLevels?.length || pin.thinkingLevel !== undefined)) {
       const level = el("select", undefined, "ab-input ab-select");

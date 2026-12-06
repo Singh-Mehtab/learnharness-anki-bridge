@@ -43,6 +43,18 @@ function previewText(key: "front" | "back" | "extra", fields: Fields): string {
 }
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const words = (text: string) => text.trim().split(/\s+/u).filter(Boolean).length;
+interface ModelSummary {
+  model?: { id: string; thinkingLevel?: string };
+  modelName?: string;
+  followsStrongSlot?: boolean;
+}
+interface RewritePreflight extends ModelSummary {
+  preflightId: string;
+  estimatedCost: number | null;
+}
+function formatPreflightModel(p: ModelSummary): string {
+  return `${p.modelName ?? p.model?.id ?? ""}${p.model?.thinkingLevel ? `, ${p.model.thinkingLevel} reasoning` : ""}${p.followsStrongSlot ? " (strong model)" : ""}`;
+}
 
 const STATUS: Record<Card["status"], { text: string; tone: "neutral" | "good" | "warn" | "bad" | "info" }> = {
   draft: { text: "Draft", tone: "neutral" }, approved: { text: "Approved", tone: "good" }, sending: { text: "Unconfirmed", tone: "warn" },
@@ -764,12 +776,21 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
     }
     if (!rewrite || rewriteConflict) article.append(foot);
     if (rewrite && !rewriteConflict) article.append(rewriteDecision(ctx, s, rewrite, name => run(async () => {
+      if (name === "rewriteAnyway") {
+        const p = await ctx.call<RewritePreflight>("preflightRewriteAnyway", { id: card.id, requestId: rewrite.requestId });
+        if (!alive() || !(await confirmRewrite("Write anyway", p)) || !alive()) return;
+        await call("rewriteAnyway", { id: card.id, requestId: rewrite.requestId, preflightId: p.preflightId });
+        return;
+      }
       await call(name, { id: card.id, requestId: rewrite.requestId });
       if (name === "acceptRegeneration") return "Replacement saved as a draft. Approve it before sending.";
       if (name === "keepOriginalCard") return "Original kept.";
     }, true)));
     else if (editable && !isEditing && card.canRegenerate) article.append(rewriteForm(ctx, s, instruction => run(async () => {
-      await call("regenerateCard", { id: card.id, revision: regenerationRevision(card), instruction });
+      const revision = regenerationRevision(card);
+      const p = await ctx.call<RewritePreflight>("preflightRegeneration", { id: card.id, revision, instruction });
+      if (!alive() || !(await confirmRewrite("Queue rewrite", p)) || !alive()) return;
+      await call("regenerateCard", { id: card.id, revision, instruction, preflightId: p.preflightId });
     }, true)));
     return { article, updateStatus: (status: Card["status"]) => {
       if (card.status === status) return;
@@ -859,13 +880,21 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
       cursor = row.view.article.nextElementSibling;
     }
   }
+  async function confirmRewrite(title: string, p: RewritePreflight): Promise<boolean> {
+    const body = el("div", undefined, "ab-estimate");
+    const facts = el("dl", undefined, "ab-facts");
+    const cost = p.estimatedCost === null ? "No cost estimate available." : `About $${p.estimatedCost.toFixed(4)}, first attempt`;
+    facts.append(el("dt", "Model"), el("dd", formatPreflightModel(p)), el("dt", "Cost"), el("dd", cost));
+    body.append(facts, el("p", "The original card stays unchanged until you accept a replacement.", "ab-muted"));
+    return confirmDialog(ctx, signal, { title, confirm: title, body });
+  }
   async function writeAnyway(ref: EarlierRepeatSkipRef): Promise<string> {
-    const p = await ctx.call<{ preflightId: string; modelName: string; estimatedCost: number | null; batches: unknown[]; skipped: { reason: string }[] }>("preflightWriteAnyway", ref);
+    const p = await ctx.call<RewritePreflight & { batches: unknown[]; skipped: { reason: string }[] }>("preflightWriteAnyway", ref);
     if (!alive()) return "";
     if (p.batches.length !== 1) throw new Error(p.skipped[0]?.reason ?? "This idea cannot fit one writer call.");
     const cost = p.estimatedCost === null ? "No cost estimate available." : `Estimated first-attempt cost: $${p.estimatedCost.toFixed(4)}.`;
     const ok = await confirmDialog(ctx, signal, { title: "Write anyway", confirm: "Write anyway",
-      body: `Try writing one card for this idea using ${p.modelName}. ${cost} The model gets the idea, its writing context, and any earlier card candidates that fit. It can still flag repeats and apply the other writing rules.` });
+      body: `Try writing one card for this idea using ${formatPreflightModel(p)}. ${cost} The model gets the idea, its writing context, and any earlier card candidates that fit. It can still flag repeats and apply the other writing rules.` });
     if (!ok || !alive()) return "";
     await call("generate", { preflightId: p.preflightId });
     return "Writing one card for this idea…";
