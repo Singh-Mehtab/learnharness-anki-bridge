@@ -66,7 +66,7 @@ Writing runs in the background. If a run is cancelled or a batch fails, cards fr
 
 Each draft shows its front, back and optional extra field, with maths and code rendered. Open **Idea when this card was written** to compare a card with its source. Edit, drop or approve cards one at a time, or approve all drafts once you've read them. Click **Approved** to return an unsent card to Draft. You can also write a card by hand from the **More** menu.
 
-Use **Regenerate** to ask for a different version of one unsent draft. Add an instruction if you know what needs to change. Before the rewrite is queued, a dialog shows the model and its estimated cost, and the rewrite keeps that model even if your LearnHarness settings change while it waits. You can queue another rewrite while the first runs. The original stays put and can't be sent until you accept the replacement or keep the original.
+Use **Regenerate** to ask for a different version of one unsent draft. Add an instruction if you know what needs to change. Before the rewrite is queued, a dialog shows the model and its estimated cost, and the rewrite keeps that model even if your LearnHarness settings change while it waits. If you edit other cards for the idea in the meantime and the request grows by more than a quarter, the rewrite stops before calling the model and asks you to queue it again. You can queue another rewrite while the first runs. The original stays put and can't be sent until you accept the replacement or keep the original.
 
 Review flags possible repeats so you can compare the two cards. If the writer skips an idea or a rewrite because an earlier bridge card already covers it, use **Write anyway** to ask for one draft. Repeat warnings don't block sending.
 
