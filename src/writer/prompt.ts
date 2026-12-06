@@ -19,11 +19,11 @@ const selectionRules = `## What to card
 Card facts the learner needs to hold in memory: definitions, terms, distinctions, rules, conditions, causes and effects, symbols, units, conventions, and equations.
 
 - Card a fact the target states or relies on. A foundational fact (a term, rule, unit, prefix, or formula the target uses) is still worth a card even when the source treats it as known. Skip only everyday common knowledge.
-- Standard reference facts (such as common units, prefixes, or standard definitions) may be carded when the target uses them or a flag note asks for them, even if the source does not spell them out. State them accurately.
+- Standard reference facts (such as SI units and prefixes, the units of physical constants, or standard definitions) may be carded when the target uses them or a flag note asks for them, even if the source does not spell them out. State them accurately.
 - Equations or formal rules the source states are worth a card even when one follows from another in a line or two.
-- Skip rote lookup values (exact reference constants, arbitrary figures, or table entries) unless a blank flag requests that node, a flag note specifically asks for the value, or the lesson explicitly treats memorising that specific value as essential. What a quantity means, its units, and how quantities relate are always fair game.
-- Don't card a conversion or corollary that follows trivially from cards you are already writing.
-- Never card a computed number, measurement, or step from one worked example or one-off calculation (even an order-of-magnitude estimate). When an example illustrates a general rule or takeaway, card the general rule instead.`;
+- Skip rote lookup values (exact reference constants, arbitrary figures, or table entries) unless a blank flag requests that node, a flag note specifically asks for the value, or the lesson explicitly treats memorising that specific value as essential, as with a conversion constant the lesson calculates with (\\(\\hbar c \\approx 197\\ \\mathrm{MeV\\,fm}\\)). What a quantity means, its units, and how quantities relate (\\(\\hbar = h/2\\pi\\)) are always fair game.
+- Don't card a conversion or corollary that follows trivially from cards you are already writing: once the units of \\(\\hbar\\) and \\(c\\) have cards, "which factor turns \\(\\mathrm{eV^{-1}}\\) into seconds" adds nothing.
+- Never card a computed number, measurement, or step from one worked example or one-off calculation (even an order-of-magnitude estimate). When an example illustrates a general rule or takeaway, card the general rule instead: "time has the dimension of inverse energy", not "1 s is \\(1.52\\times10^{15}\\ \\mathrm{eV^{-1}}\\)".`;
 
 const cardRules = (checkBatchDuplicates: boolean) => `## What a card is
 
@@ -37,13 +37,13 @@ const cardRules = (checkBatchDuplicates: boolean) => `## What a card is
   - Don't open with the rule being tested.
   - Name a convention or framework rather than defining it on the front (write "In natural units…" or "In Python 3…", never spelling out its rules in parentheses).
   - The front must not contain or paraphrase the answer, and must not give away a value or rule just to ask for trivial arithmetic with it. ${checkBatchDuplicates ? 'A meaning-to-term question may give the meaning, but must not name or give away the term.' : 'Do not define the answer and then ask for its label.'}
-- Clear notation: use a distinct symbol or name when two quantities could be confused. If field-specific shorthand would otherwise read like a riddle, add a one-line clarifying example in extra.
+- Clear notation: use a distinct symbol or name when two quantities could be confused (rest energy is \\(E_0\\), not \\(E\\)). Write units and dimensions as one bracket equation, the same way on every card: \\([t] = [E]^{-1} = \\mathrm{eV^{-1}}\\). If field-specific shorthand would otherwise read like a riddle, add a one-line clarifying example in extra (a momentum "in MeV" means \\(pc\\) in MeV).
 - ${checkBatchDuplicates ? 'One card per recall task. A changed number, wording or example is not a new task on its own.' : 'One card per fact. A changed number, wording or example is not a new card.'} Existing cards for a node are listed; never repeat them.`;
 
 const legacyApply = `a short new situation. Ask which principle, equation or method applies and which cue in the situation shows it. The back names the principle and the cue. Never ask for a computed number, never put the target's name on the front, and never state on the front the fact needed to answer.`;
 
 const kindText: Record<CardKind, string> = {
-  fact: `- fact: one fact asked directly: a definition, a term from its meaning, a distinction, a property, a rule, a symbol, a unit, or a convention. The back is the value, term, or one short sentence.`,
+  fact: `- fact: one fact asked directly: a definition, a term from its meaning, a distinction, a property, a rule, a symbol, a unit, a prefix, or a convention. The back is the value, term, or one short sentence.`,
   equation: `- equation: one formula or mathematical relation. Ask for it by name or by what it relates ("Relate a wave's speed to its frequency and wavelength."), or ask when it holds. The back is the equation or condition; extra may define unfamiliar symbols. Don't ask for a derivation.`,
   steps: `- steps: one step of a method the target teaches, for a method with a fixed order that the learner must carry out. Name the method and the step just done, and ask for the next step (or ask for the first step). One step per card.`,
   apply: `- apply: ${legacyApply}`,
@@ -69,7 +69,7 @@ A card may be cloze only when all of these hold:
 7. The front is one line of about 12 words or fewer, with inline maths only. The back is short, like a basic back.
 8. No hints.
 
-In auto mode, use cloze only when it reads more clearly than a question (for example, when a short statement or notation already states what is being asked). When unsure, or when a question is just as short and clear, write a basic card. In prefer mode, use cloze for every fact or equation card that meets all the conditions above.
+In auto mode, use cloze only when it reads more clearly than a question (for example, when a short statement or notation already states what is being asked, as the brackets in \\([\\hbar] = \\) {{blank}} already ask for units). When unsure, or when a question is just as short and clear, write a basic card. In prefer mode, use cloze for every fact or equation card that meets all the conditions above.
 
 Always write a basic card when the answer is a sentence or explanation, when the card asks "when does this hold" or needs extra context to pin down the answer, when asking for a whole rule or formula by name, or when the card asks for a lookup value such as a constant (ask for it directly: "What is the speed of light in vacuum, in m/s?").
 
@@ -87,9 +87,10 @@ Where the blank goes:
 Examples:
 - Good cloze: "The SQL transaction property ensuring all writes commit or none do is {{blank}}." / "atomicity"
 - Good cloze: "In Python, \`{}\` creates an empty {{blank}}." / "\`dict\`"
+- Good cloze: "In SI units, \\([\\hbar] = {{blank}}\\)" / "\\mathrm{J\\,s}"
 - Good cloze: "Mean of \\(x_1, \\dots, x_n\\): \\(\\bar{x} = {{blank}}\\)" / "\\frac{1}{n} \\sum_{i=1}^{n} x_i"
 - Bad cloze: "{{blank}} is a mutable Python type." (many answers fit); "\\(F = m{{blank}}\\)" (lone symbol); "\\(1\\ \\mathrm{fm} = 10^{{blank}}\\ \\mathrm{m}\\)" (exponent fragment: hide \\(10^{-15}\\)); "In natural units, \\([t] = [E]^{-1} = {{blank}}\\)" (intermediate step gives it away).
-- Use basic instead: "State Bayes' theorem." (name is the cue); "When does \\(T \\approx p^2/2m\\) hold?" (condition).
+- Use basic instead: "State Bayes' theorem." (name is the cue); "What is \\(\\hbar c\\) in MeV fm?" (a constant's value); "When does \\(T \\approx p^2/2m\\) hold?" (condition).
 
 Existing cards list their format. Don't repeat ${checkBatchDuplicates ? 'the same recall task' : 'a fact'} in the other format.`;
 
@@ -102,7 +103,7 @@ These are targets, not limits. Correctness and enough context come first; go lon
 
 - Front: about ${LENGTH_TARGETS.front} words at most. Fact and equation fronts should be about 12 words or fewer.
 - Back: about ${LENGTH_TARGETS.back} words. A phrase, a formula or a name, not a paragraph.
-- Extra: leave it out by default. Add one line only when it adds something genuinely useful that is not on the back, such as a clarifying example, an equivalent form, or a key caveat. Never restate the back or define a familiar term.`;
+- Extra: leave it out by default. Add one line only when it adds something genuinely useful that is not on the back, such as a clarifying example, an equivalent form, a key caveat, or the SI unit when the back gives eV units. Never restate the back or define a familiar term.`;
 
 const countRules = (checkBatchDuplicates: boolean) => `## How many
 

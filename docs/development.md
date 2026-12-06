@@ -75,6 +75,8 @@ That is a partial result, **not a full benchmark pass**. Claude's quota stopped 
 
 No further bench run was made before 0.9.0. The author judged card quality from daily use instead, which is not a benchmark result. See the [bench guide](../bench/README.md) and [0.1.1 closeout](../bench/0.1.1-closeout.md) for methods and limitations. Private graph data, generated cards and per-card scores are not committed.
 
+For 0.10.0 the author voted blind on 25 ideas, comparing the 0.9.1 writer prompt with the generalized prompt at `f25fb20`. Both arms used Opus at high effort with the same fixtures, batches, card settings and physics Writer notes: 18 hand-written biology, humanities and programming ideas and 7 ideas from a private physics lecture. Overall the result was 10 wins for 0.9.1, 6 for the generalized prompt and 9 ties, which is not a significant difference (sign test $p \approx 0.45$). Outside physics it was 5–5 with 8 ties. On physics, 0.9.1 won 5–1: the generalized prompt wrote 2 cloze cards against 10 and fewer, more abstract physics cards, apparently because its physics examples had been replaced. The physics examples were then restored next to the other domains' examples. That final prompt was not re-voted.
+
 ## Earlier verification
 
 The 0.2.0 tests used LearnHarness 0.6.1, Anki 26.08.1 and AnkiConnect builds 26.10.11.0 and 26.11.15.0. They covered note type creation and repair, duplicate rejection, profile mismatches, Show in Anki, and recovery after killing the bridge immediately after a real `addNote`. See [0.2.0 verification](0.2.0-verification.md) and [0.3.0 verification](0.3.0-verification.md).

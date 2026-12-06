@@ -244,7 +244,11 @@ test("instructions describe only requested kinds; prompt carries cap and kinds",
 // #37: no constant-values toggle. A flag, a flag note or a Writer note is how a learner asks for a lookup value.
 test("lookup values are carded only on request or lesson emphasis", () => {
   const text = writerInstructions();
-  assert.match(text, /Skip rote lookup values.*unless a blank flag requests that node, a flag note specifically asks for the value, or the lesson explicitly treats memorising that specific value as essential\./);
+  assert.match(text, /Skip rote lookup values.*unless a blank flag requests that node, a flag note specifically asks for the value, or the lesson explicitly treats memorising that specific value as essential, as with a conversion constant the lesson calculates with/);
+  // Each domain keeps a concrete example; physics keeps its units, cloze and constant-value cues.
+  assert.match(text, /\\hbar c \\approx 197/);
+  assert.match(writerInstructions({ cloze: true }), /Good cloze: "In SI units, \\\(\[\\hbar\] = \{\{blank\}\}\\\)"/);
+  assert.match(text, /\[t\] = \[E\]\^\{-1\} = \\mathrm\{eV\^\{-1\}\}/);
   // Writer notes may ask for values the rules skip by default; the rules themselves don't mention notes.
   assert.match(writerNotesSection("Card exact constant values."), /except that notes may ask for facts the instructions skip unless requested, such as exact lookup values\./);
   // A requested value is asked for directly, never as a cloze.
