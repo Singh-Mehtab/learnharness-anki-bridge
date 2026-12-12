@@ -164,7 +164,7 @@ If you set an API key, it goes with every AnkiConnect request. By default each n
 - Use Basic front-and-back notes or single-blank Cloze notes. Choose a Cloze preference in Write for Fact and Equation drafts. Reversed and type-in cards are not supported.
 - Images and Mermaid diagrams cannot go in cards.
 - Card quality depends on your model, so check every draft. The writer was tuned mostly on physics lectures. Since 1.0.0 it has also been run on small hand-written biology, humanities, logic and programming fixtures, but those are cleaner than real lessons and only 25 ideas were compared blind, with no clear winner. See [card-quality evidence](docs/development.md#card-quality-evidence).
-- Tested in daily use on macOS with LearnHarness 0.6.1, a live model and Anki, including importing downloaded packages. Windows and Linux have not been tested.
+- Versions up to 0.9.0 were tested in daily use on macOS with LearnHarness 0.6.1, a live model and Anki, including importing downloaded packages. Version 1.0.0 has passed automated tests but has not yet been run with LearnHarness, a live model or Anki. Windows and Linux have not been tested.
 - Sending and review checks need Anki Desktop open with AnkiConnect. Don't switch Anki profiles during a send, because AnkiConnect cannot check the profile and write in a single step.
 - An optional AnkiConnect API key is stored in plain text in the plugin's data folder.
 - **Practise selected** sends the same request as LearnHarness's own Pick nodes. The plugin API has no documented way to start a session, so a future LearnHarness update could break it. If that happens, Anki Bridge shows an error and you can pick the ideas in **Practice → Pick nodes** instead. Tested with LearnHarness 0.7.0.
