@@ -62,7 +62,7 @@ The opt-in [live integration test](0.2.0-verification.md) requires an isolated p
 
 The design and its checks are in the [FI-8 spec](fi-8-cloze-design.md). Two scripts check cloze output with Anki's own Python library on a scratch collection, so they never touch a real profile. Run them with the Python that ships with Anki, isolated with `-I`, for example `~/Library/Application Support/AnkiProgramFiles/.venv/bin/python` on macOS:
 
-- `bench/cloze-anki-check.py fields.json` adds each Text field to a scratch collection and checks that it renders as one `c1` blank with the exact expected question and answer HTML. `node bench/cloze-fields.ts --samples` writes the escaping samples; `node bench/cloze-fields.ts bench-output/<run>/run.json` writes the cloze cards of a bench run.
+- `bench/cloze-anki-check.py fields.json` adds each Text field to a scratch collection and checks that it renders as one `c1` blank with the exact expected question and answer HTML. `node bench/cloze-fields.ts --samples` writes the escaping samples; `node bench/cloze-fields.ts bench-output/<run>/run.json` writes the cloze cards of a bench run. A maths answer is expected inside the TeX group the Text field wraps around a maths blank, so `\(E_0 = {{blank}}\)` with answer `mc^2` shows `{mc^2}` on the answer side. All 11 samples pass with Anki 25.09.4.
 - `bench/cloze-apkg-check.py file.apkg` imports a package and prints each note's type, card count, question and answer. `node bench/cloze-apkg.ts out.apkg` writes a synthetic package with basic and cloze cards.
 
 `npm test` does not run either script, because it can't assume Anki is installed.

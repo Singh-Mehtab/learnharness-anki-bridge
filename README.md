@@ -46,6 +46,8 @@ Open **Anki Bridge** from the LearnHarness sidebar. The **Make cards** tab has t
 
 Under **Ideas from**, pick a session or your whole graph. **Make cards** in the session bar takes you straight to that session. Each reply flag groups its candidate ideas and starts included if its request is still pending. Use **Include request** to turn the group on or off. The checkbox next to an idea selects it separately, even if you turn off its flag.
 
+The whole graph also lists flag requests still waiting in any session, but none start included there. Turn on **Include request** to write a request's ideas with its note, as its session would. Ticking a flagged idea on its own writes it as an ordinary idea, without the note.
+
 Once the writer satisfies a flag request, it stops being included by default. You can still select it again or tick an idea on its own. **Select ideas without cards** ticks ideas in the current view that have none, up to 1,000. To leave an idea out of future writing, choose **Don't make cards for this idea** from its menu.
 
 ![Choose ideas in the heat engines session. A reply flag groups seven candidates under a note about temperatures. Include request is checked and the checkboxes for picking ideas separately are clear.](docs/images/readme/choose-ideas.png)
@@ -64,15 +66,15 @@ Writing runs in the background. If a run is cancelled or a batch fails, cards fr
 
 ### 3. Review and send
 
-Each draft shows its front, back and optional extra field, with maths and code rendered. Open **Idea when this card was written** to compare a card with its source. Edit, drop or approve cards one at a time, or approve all drafts once you've read them. Click **Approved** to return an unsent card to Draft. You can also write a card by hand from the **More** menu.
+Each draft shows its front, back and optional extra field, with maths and code rendered. Open **Idea when this card was written** to compare a card with its source. Edit, drop or approve cards one at a time, or approve all drafts once you've read them. Click **Approved** to return an unsent card to Draft. You can also write a card by hand from the **More** menu. If Anki Bridge is open in two places and a card changes in one, **Approve**, **Save** and **Drop** in the other refuse the old version, change nothing and show the current card. An open editor keeps your typing so you can copy it.
 
-Use **Regenerate** to ask for a different version of one unsent draft. Add an instruction if you know what needs to change. Before the rewrite is queued, a dialog shows the model and its estimated cost, and the rewrite keeps that model even if your LearnHarness settings change while it waits. If you edit other cards for the idea in the meantime and the request grows by more than a quarter, the rewrite stops before calling the model and asks you to queue it again. You can queue another rewrite while the first runs. The original stays put and can't be sent until you accept the replacement or keep the original.
+Use **Regenerate** to ask for a different version of one unsent draft. Add an instruction if you know what needs to change. Before the rewrite is queued, a dialog shows the model and its estimated cost. The rewrite keeps that model, your card types, Cloze setting and Writer notes, even if you change them while it waits. If you edit other cards for the idea in the meantime and the request grows by more than a quarter, the rewrite stops before calling the model and asks you to queue it again. You can queue another rewrite while the first runs. The original stays put and can't be sent until you accept the replacement or keep the original. **Write anyway** on a skipped rewrite shows the cost again and reuses that rewrite's model and settings.
 
 Review flags possible repeats so you can compare the two cards. If the writer skips an idea or a rewrite because an earlier bridge card already covers it, use **Write anyway** to ask for one draft. Repeat warnings don't block sending.
 
 Dropping a draft leaves the idea available for future writing. When you drop the last draft for an idea without cards, Review offers **Don't make cards for this idea** as a separate action.
 
-Pick a deck or type a new one, check the tags and press **Send to Anki**. The deck and tag fields suggest names from your Anki collection, and the tags start from a template you set in settings. A green panel confirms what was sent, and **Show in Anki** opens the cards in Anki's browser.
+Pick a deck or type a new one, check the tags and press **Send to Anki**. The deck and tag fields suggest names from your Anki collection, and the tags start from a template you set in settings. A green panel confirms what was sent, and **Show in Anki** opens the cards in Anki's browser. Before the first note, a send checks every note type the batch needs, so a renamed or broken type stops it before anything reaches Anki. If a send stops partway, the message counts the cards sent, unconfirmed and not sent.
 
 #### Download a package instead
 
