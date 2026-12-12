@@ -27,11 +27,6 @@ Anki Bridge is a community plugin for [LearnHarness](https://github.com/amosblom
   <img src="docs/images/readme/how-it-works-light.png" alt="Diagram in three parts separated by dashed lines. In LearnHarness, step 1 is choosing ideas, and replies you flag during teaching mark their ideas. In step 2 a model drafts cards, and in step 3 you edit, drop or approve each draft. In Anki, you press Send to add approved cards, or download an .apkg to import, and Anki schedules your reviews. Back in LearnHarness, you find weak spots: the ideas you keep missing in Anki, with a link to the session to relearn them.">
 </picture>
 
-
-
-
-
-
 ## How it works
 
 ### Flag replies while you learn
@@ -44,9 +39,9 @@ Flagging is optional. You can make cards for any idea in your graph.
 
 Open **Anki Bridge** from the LearnHarness sidebar. The **Make cards** tab has three steps, top to bottom.
 
-Under **Ideas from**, pick a session or your whole graph. **Make cards** in the session bar takes you straight to that session. Each reply flag groups its candidate ideas and starts included if its request is still pending. Use **Include request** to turn the group on or off. The checkbox next to an idea selects it separately, even if you turn off its flag.
+Under **Ideas from**, pick a session or your whole graph. **Make cards** in the session bar takes you straight to that session. In a session, pending reply flags start checked. In the whole graph, you can see pending requests from all sessions, but none start checked.
 
-The whole graph also lists flag requests still waiting in any session, but none start included there. Turn on **Include request** to write a request's ideas with its note, as its session would. Ticking a flagged idea on its own writes it as an ordinary idea, without the note.
+Use **Include request** to send a flag's note with its group of ideas. To write about one idea without the note, turn off the request and tick the idea itself.
 
 Once the writer satisfies a flag request, it stops being included by default. You can still select it again or tick an idea on its own. **Select ideas without cards** ticks ideas in the current view that have none, up to 1,000. To leave an idea out of future writing, choose **Don't make cards for this idea** from its menu.
 
@@ -56,13 +51,13 @@ Once the writer satisfies a flag request, it stops being included by default. Yo
 
 Tick the card types you want and set the most cards per idea. Use the **Cloze cards** slider to choose Off, Writer chooses, or Prefer cloze for Fact and Equation cards. **See examples** shows a sample card for each type.
 
-Leave the model picker blank to use LearnHarness's strong model and its reasoning level. If you pick a model with adjustable reasoning, you can also choose its reasoning level.
+A blank model picker now uses LearnHarness's strong model and its reasoning level. This can cost more than the cheap model used in earlier versions. To keep using the cheap model, select it here. If your model supports adjustable reasoning, you can choose the level.
 
 Press **Write cards** to see an estimate: the number of model calls, the most cards it can write, a cost estimate when the model has pricing, and any ideas it will skip. The model is only called when you press **Start writing**.
 
 Writing runs in the background. If a run is cancelled or a batch fails, cards from finished batches are kept, and **Retry the rest** makes a new estimate for the remaining ideas.
 
-![Write cards with Fact and Equation selected, a cap of two cards per idea, and the slider set to Prefer cloze.](docs/images/readme/write.png)
+![Write cards with a blank picker for the strong model, Fact and Equation selected, a limit of two cards per idea and Prefer cloze selected.](docs/images/readme/write.png)
 
 ### 3. Review and send
 
@@ -113,7 +108,7 @@ Each topic lists its cards with their lapses, reviews, recent Again dates and de
 
 Tick topics individually or use **Select all topics** to tick every topic still in your graph. For longer lists, **Select first 64** ticks the first 64 available topics. Untick any you want to leave out, then press **Practise selected**. Anki Bridge starts a LearnHarness Practice session with those ideas attached and opens it, the same as picking them in **Practice → Pick nodes**. Type your first message there. Practice gets each idea's name and statement from your graph, not its review counts or cards. Nothing is preselected, and topics missing from your graph can't be ticked.
 
-![Two review-check results, each with a card, review counts, Open session and Show in Anki.](docs/images/readme/topics.png)
+![Two review results. Refrigerator coefficient of performance is ticked, Michaelis constant is unticked and Practise selected shows one topic.](docs/images/readme/topics.png)
 
 ## Install
 

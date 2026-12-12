@@ -33,4 +33,15 @@ PLAYWRIGHT_CORE=/path/to/playwright-core/index.mjs CHROME="/path/to/chrome" \
 
 ## Screenshots
 
-Take screenshots at 2x device scale of the current plugin build (0.8.2 for the current README) from a scratch LearnHarness 0.6.1 server with scratch `LH_DATA_DIR` and `LH_AUTH_FILE`, synthetic sessions and a fake AnkiConnect. For Topics to revisit, the fake AnkiConnect also answers `cardsInfo` and `getReviewsOfCards` with invented review histories. Never use real graph data or a real Anki profile. The current set uses invented sessions on heat engines, enzyme kinetics and sorting.
+For full LearnHarness screens such as `choose-ideas.png`, run a scratch server with separate `LH_DATA_DIR` and `LH_AUTH_FILE` paths, synthetic sessions and a fake AnkiConnect. Capture at 2x device scale. Never use real graph data or a real Anki profile.
+
+For `write.png` and `topics.png`, run these commands from the repository root. Point `LH_CSS` at the compiled LearnHarness theme stylesheet. Keep its sibling `../media/` folder in place for the fonts. The 1.0.0 screenshots use the LearnHarness 0.8.0 theme.
+
+```sh
+npm run build
+LH_CSS=/path/to/standalone/.next/static/chunks/theme.css \
+  PLAYWRIGHT_CORE=/path/to/playwright-core/index.mjs CHROME=/path/to/chrome \
+  node docs/images/readme/src/render-panels.mjs
+```
+
+The script mounts `dist/main.js` with the plugin stylesheet in Chromium. It supplies synthetic sessions and review results, uses stand-ins for the host controls and captures the two panels at 2x. It does not start LearnHarness or test the connection to Anki. Check both PNGs and the README alt text before committing.
