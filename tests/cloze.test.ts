@@ -47,6 +47,8 @@ test("structure checks", () => {
   bad("{{blank}} and {{blank}}", "x", /exactly once/);
   bad("\\(E_0 = {{blank}}\\)", "\\(mc^2\\)", /raw TeX/);
   bad("\\(x = {{blank}}}\\)", "\\frac{1}{2", /whole TeX group/);
+  bad("\\(x = {{blank}}}\\)", "\\frac{1}{2}", /maths around the blank/);
+  bad("\\(\\frac{1}{{{blank}}\\)", "2", /maths around the blank/);
   bad("Value: {{blank}} b\\)", "\\(a", /complete on its own/);
   bad("x is {{blank}}", "- a\n- b", /one line|inline/);
   bad("`x = {{blank}}`", "1", /outside inline code/);
