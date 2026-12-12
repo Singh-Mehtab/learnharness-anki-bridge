@@ -18,6 +18,7 @@ import type { DraftCard, WriterInput } from '../src/writer/types.ts';
 import { FakeHost, until } from './fake-host.ts';
 import { fakeUi } from './fake-ui.ts';
 import { fakeAnkiConnect } from './fake-anki-connect.ts';
+import { shown, shownRevision } from './shown-revisions.ts';
 
 const makeCard = (patch: Partial<Card> = {}): Card => ({
   id: randomUUID(), nodeId: 'n_a', nodeName: 'Alpha', sessionId: 's1', sessionName: 'Synthetic', statementHash: 'hash-a',
@@ -61,8 +62,8 @@ test('regenerateCard queues one normal worker per card, passes saved edits and s
   const a = makeCard(), b = makeCard({ front: 'What follows from alpha under A?', back: 'Beta.' });
   const unrelated = makeCard({ nodeId: 'n_b', sourceSnapshot: undefined, status: 'approved' });
   await withBackend([a, b, unrelated], async (host, c) => {
-    const edited = byId(await c.call('edit', { id: a.id, front: 'Edited cue?', back: 'Edited answer.', extra: 'Edited context.' }), a.id);
-    const approved = byId(await c.call('approve', { ids: [a.id] }), a.id);
+    const edited = byId(await c.call('edit', { id: a.id, revision: shownRevision((await c.call('snapshot')).cards, a.id), front: 'Edited cue?', back: 'Edited answer.', extra: 'Edited context.' }), a.id);
+    const approved = byId(await c.call('approve', shown((await c.call('snapshot')).cards, [a.id])), a.id);
     host.nodes[0].statement = 'New graph text that was not part of this draft.';
     await assert.rejects(queue(c.call, a), /card changed/);
     await assert.rejects(queue(c.call, approved, 'x'.repeat(301)), /at most 300/);
@@ -125,7 +126,7 @@ test('rewrite checks earlier cards across nodes, shows a possible repeat before 
       return job;
     };
     const first = await queueOnce();
-    await c.call('edit', { id: earlier.id, front: 'What is the capital of Peru?', back: 'Lima.' });
+    await c.call('edit', { id: earlier.id, revision: shownRevision((await c.call('snapshot')).cards, earlier.id), front: 'What is the capital of Peru?', back: 'Lima.' });
     assert.equal(byId(await c.call('snapshot'), original.id).regeneration?.replacement?.possibleRepeatOf, undefined);
     const accepted = byId(await c.call('acceptRegeneration', { id: original.id, requestId: first.requestId }), original.id);
     assert.equal(accepted.front, replacement.front);
@@ -193,7 +194,7 @@ test('per-node duplicate check excludes only the original and rechecks after com
     const failed = await waitForJob(c, card.id, 'failed');
     assert.match(failed.error!, /duplicates another card/);
     await c.call('keepOriginalCard', { id: card.id, requestId: first.requestId });
-    await c.call('drop', { ids: [older.id] });
+    await c.call('drop', shown((await c.call('snapshot')).cards, [older.id]));
     const second = byId(await queue(c.call, card), card.id).regeneration!;
     await until(() => !!workerFor(host, second.requestId));
     host.workers.succeed(workerFor(host, second.requestId).id, result([{ kind: card.kind, front: card.front, back: card.back, extra: card.extra }]));
@@ -480,7 +481,7 @@ test('regenerateCard rejects stale preflights when instruction, card, revision o
     await assert.rejects(c.call('regenerateCard', { ...startInput(a, 'Make it detailed.'), preflightId: pInstr.preflightId }), /rewrite estimate is out of date/);
     await assert.rejects(c.call('regenerateCard', { ...startInput(b, 'Keep it short.'), preflightId: pInstr.preflightId }), /rewrite estimate is out of date/);
 
-    const edited = byId(await c.call('edit', { id: a.id, front: 'Updated cue?', back: a.back, extra: a.extra }), a.id);
+    const edited = byId(await c.call('edit', { id: a.id, revision: shownRevision((await c.call('snapshot')).cards, a.id), front: 'Updated cue?', back: a.back, extra: a.extra }), a.id);
     await assert.rejects(c.call('regenerateCard', { ...startInput(a, 'Keep it short.'), preflightId: pInstr.preflightId }), /rewrite estimate is out of date/);
     await assert.rejects(c.call('regenerateCard', { ...startInput(edited, 'Keep it short.'), preflightId: pInstr.preflightId }), /rewrite estimate is out of date/);
 
@@ -840,7 +841,7 @@ test('queued rewrite fails without starting a worker if a sibling edit grows the
     const second = byId(await queue(c.call, target), target.id).regeneration!;
     assert.equal((await waitForJob(c, target.id, 'queued')).requestId, second.requestId);
 
-    await c.call('edit', { id: sibling.id, front: sibling.front, back: 'Long sibling explanation. '.repeat(2000), extra: '' });
+    await c.call('edit', { id: sibling.id, revision: shownRevision((await c.call('snapshot')).cards, sibling.id), front: sibling.front, back: 'Long sibling explanation. '.repeat(2000), extra: '' });
     host.workers.succeed(workerFor(host, first.requestId).id, { targets: [{ nodeId: 'n_b', cards: [replacement] }] });
 
     const failed = await waitForJob(c, target.id, 'failed');
@@ -866,8 +867,8 @@ test('a small sibling edit within the confirmed margin still dispatches, and a g
     assert.equal((await waitForJob(c, grown.id, 'queued')).requestId, grownJob.requestId);
     assert.equal((await waitForJob(c, within.id, 'queued')).requestId, withinJob.requestId);
 
-    await c.call('edit', { id: grownSibling.id, front: grownSibling.front, back: 'Long sibling explanation. '.repeat(2000), extra: '' });
-    await c.call('edit', { id: withinSibling.id, front: withinSibling.front, back: 'Original, slightly clarified.', extra: '' });
+    await c.call('edit', { id: grownSibling.id, revision: shownRevision((await c.call('snapshot')).cards, grownSibling.id), front: grownSibling.front, back: 'Long sibling explanation. '.repeat(2000), extra: '' });
+    await c.call('edit', { id: withinSibling.id, revision: shownRevision((await c.call('snapshot')).cards, withinSibling.id), front: withinSibling.front, back: 'Original, slightly clarified.', extra: '' });
     host.workers.succeed(workerFor(host, first.requestId).id, { targets: [{ nodeId: 'n_b', cards: [replacement] }] });
 
     const failed = await waitForJob(c, grown.id, 'failed');
@@ -900,7 +901,7 @@ test('the prompt-growth guard applies to a confirmed Write anyway retry', async 
     const retry = byId(await queueRewriteAnyway(c.call, original, skipped.requestId), original.id).regeneration!;
     assert.equal((await waitForJob(c, original.id, 'queued')).requestId, retry.requestId);
 
-    await c.call('edit', { id: sibling.id, front: sibling.front, back: 'Long sibling explanation. '.repeat(2000), extra: '' });
+    await c.call('edit', { id: sibling.id, revision: shownRevision((await c.call('snapshot')).cards, sibling.id), front: sibling.front, back: 'Long sibling explanation. '.repeat(2000), extra: '' });
     host.workers.succeed(workerFor(host, blockJob.requestId).id, { targets: [{ nodeId: 'n_b', cards: [replacement] }] });
 
     const failed = await waitForJob(c, original.id, 'failed');
@@ -989,4 +990,78 @@ test('validateRegenerations accepts absent or valid confirmed writer settings an
   for (const bad of [null, 'auto', unresolvedCloze, { ...settings, cloze: 'always' }, { ...settings, enabledKinds: ['compose'] }, { ...settings, writerNotes: ' padded ' }]) {
     assert.throws(() => validateRegenerations([{ ...base, settings: bad }], ids), /Invalid card regeneration state/);
   }
+});
+
+test('a stale Review view cannot approve, save over or drop cards changed in another view, and keeps unsent edits', async () => {
+  const card = makeCard(), other = makeCard({ nodeId: 'n_b', front: 'Which assumption does beta need?', back: 'Assumption B.' });
+  await withBackend([card, other], async (host, c) => {
+    const window = new Window(); Object.assign(globalThis, { document: window.document });
+    const view = window.document.createElement('div'), header = window.document.createElement('div');
+    window.document.body.append(view, header);
+    const controller = new AbortController();
+    const ctx = { call: c.call, signal: controller.signal, ui: fakeUi(), onResync: () => () => {} } as unknown as PluginFrontendContext;
+    const rendered = mountReview(ctx, view as unknown as HTMLElement, controller.signal, { peers: new Set(), onChanged: async () => {}, headerAside: header as unknown as HTMLElement });
+    const article = (id: string) => view.querySelector(`article[data-card-id="${id}"]`)!;
+    const label = (text: string, root: { querySelectorAll(s: string): ArrayLike<Element> } = view) => [...Array.from(root.querySelectorAll('button'))].find(b => b.textContent === text) as HTMLButtonElement | undefined;
+    const saved = async (id: string) => byId(await c.call('snapshot'), id);
+    const editElsewhere = async (id: string, front: string) => {
+      const now = await saved(id);
+      await c.call('edit', { id, revision: regenerationRevision(now), front, back: now.back, extra: now.extra });
+    };
+    try {
+      await until(() => !!article(card.id) && !!article(other.id) && !!label('Approve all drafts (2)'));
+      // Start an edit, then another view accepts a rewrite of the same card.
+      label('Edit', article(card.id))!.click();
+      const front = article(card.id).querySelector('textarea')!;
+      front.value = 'My unsaved wording?'; front.dispatchEvent(new window.Event('input'));
+      const job = byId(await queue(c.call, card), card.id).regeneration!;
+      await until(() => !!workerFor(host, job.requestId));
+      host.workers.succeed(workerFor(host, job.requestId).id, result());
+      await waitForJob(c, card.id, 'ready');
+      await c.call('acceptRegeneration', { id: card.id, requestId: job.requestId });
+      label('Save', article(card.id))!.click();
+      await until(() => /changed in another view/.test(view.textContent ?? '') && !label('Save', article(card.id)));
+      assert.equal(article(card.id).querySelector('textarea')!.value, 'My unsaved wording?');
+      assert.match(article(card.id).textContent!, /Copy your unsaved edits before cancelling to see the current card/);
+      assert.equal((await saved(card.id)).front, replacement.front);
+      label('Cancel', article(card.id))!.click();
+      await until(() => article(card.id).textContent!.includes(replacement.front));
+
+      // A stale single approval is refused, and the view shows the current card.
+      await editElsewhere(card.id, 'Changed in the other view?');
+      label('Approve', article(card.id))!.click();
+      await until(() => article(card.id).textContent!.includes('Changed in the other view?'));
+      assert.equal((await saved(card.id)).status, 'draft');
+
+      // Bulk approval checks the whole selection before changing anything.
+      await editElsewhere(other.id, 'Which assumption does beta need, exactly?');
+      label('Approve all drafts (2)')!.click();
+      await until(() => !!window.document.querySelector('.ab-dialog'));
+      label('Approve', window.document.querySelector('.ab-dialog')!)!.click();
+      await until(() => /1 of 2 selected cards changed in another view\. Nothing was saved/.test(view.textContent ?? ''));
+      assert.deepEqual([(await saved(card.id)).status, (await saved(other.id)).status], ['draft', 'draft']);
+      assert.ok(article(other.id).textContent!.includes('Which assumption does beta need, exactly?'));
+
+      // A stale drop is refused too.
+      await editElsewhere(other.id, 'Which assumption does beta rely on?');
+      label('Drop', article(other.id))!.click();
+      await until(() => article(other.id).textContent!.includes('Which assumption does beta rely on?'));
+      assert.equal((await saved(other.id)).status, 'draft');
+    } finally { rendered.dispose(); controller.abort(); await window.close(); }
+  });
+});
+
+test('approve, edit and drop require the revisions the view showed', async () => {
+  const card = makeCard();
+  await withBackend([card], async (_host, c) => {
+    const revision = regenerationRevision(card);
+    await assert.rejects(c.call('approve', { ids: [card.id] }), /Refresh the cards/);
+    await assert.rejects(c.call('approve', { ids: [card.id], revisions: ['old'] }), /This card changed in another view\. Nothing was saved/);
+    await assert.rejects(c.call('edit', { id: card.id, front: 'New?', back: 'A.', extra: '' }), /Refresh the cards/);
+    await assert.rejects(c.call('drop', { ids: [card.id], revisions: [revision, revision] }), /Refresh the cards/);
+    assert.equal(byId(await c.call('snapshot'), card.id).status, 'draft');
+    const edited = byId(await c.call('edit', { id: card.id, revision, front: 'New?', back: 'A.', extra: '' }), card.id);
+    await assert.rejects(c.call('approve', { ids: [card.id], revisions: [revision] }), /changed in another view/);
+    assert.equal(byId(await c.call('approve', { ids: [card.id], revisions: [regenerationRevision(edited)] }), card.id).status, 'approved');
+  });
 });

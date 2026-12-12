@@ -9,7 +9,7 @@ import { expandTagTemplate, systemTags, validateTags } from './tags.ts';
 import type { Card, CardKind, Destination, State } from './state.ts';
 import { isStoredKind } from '../writer/types.ts';
 import type { Generation, GenerationSettings } from '../generation/types.ts';
-import { assertNotRegenerating, canRegenerate, type RegenerationReview } from '../regeneration/types.ts';
+import { assertNotRegenerating, canRegenerate, regenerationRevision, type RegenerationReview } from '../regeneration/types.ts';
 import { indexEarlierRepeats } from '../generation/earlier-repeats.ts';
 import { currentRepeat, repeatReference } from '../generation/repeat-reference.ts';
 
@@ -60,6 +60,15 @@ function expectDestination(value: unknown, destination: Destination, message: st
 function idsInput(value: unknown): string[] {
   if (!Array.isArray(value) || !value.length || value.some(id => typeof id !== 'string') || new Set(value).size !== value.length) throw new Error('Choose one or more distinct cards.');
   return value;
+}
+/** Approve, Save and Drop name the card revisions the view showed. A card changed elsewhere since
+ *  then, such as by an accepted rewrite in another view, rejects the whole action before any change. */
+function assertShownRevisions(cards: readonly Card[], revisions: unknown): void {
+  if (!Array.isArray(revisions) || revisions.length !== cards.length || revisions.some(r => typeof r !== 'string')) throw new Error('Refresh the cards and try again.');
+  const changed = cards.filter((card, i) => regenerationRevision(card) !== revisions[i]).length;
+  if (!changed) return;
+  throw new Error(cards.length === 1 ? 'This card changed in another view. Nothing was saved. Check the refreshed card and try again.'
+    : `${changed} of ${cards.length} selected cards changed in another view. Nothing was saved. Check the refreshed cards and try again.`);
 }
 function noteIds(value: unknown): number[] {
   if (!Array.isArray(value) || value.some(id => !Number.isSafeInteger(id) || id <= 0)) throw new Error('AnkiConnect returned invalid note IDs. Delivery remains unresolved.');
@@ -343,6 +352,7 @@ export class DeliveryService {
         if (card.status === 'sending') throw new Error('Cards with an unconfirmed send cannot be edited. Check unconfirmed sends first.');
         if (card.status === 'dropped') throw new Error('Dropped cards cannot be edited.');
         if (card.status === 'sent' || card.noteId !== undefined) throw new Error('This card was sent and cannot be edited here. Edit it in Anki.');
+        assertShownRevisions([card], [value.revision]);
         const front = requiredText(value.front, 'Front'), back = requiredText(value.back, 'Back'), extra = optionalText(value.extra, 'Extra');
         // FI-8: an edit may switch an unsent draft between basic and cloze. Format and
         // fields change in one write. An edit without format keeps the card's format.
@@ -365,11 +375,13 @@ export class DeliveryService {
         const cards = idsInput(value.ids).map(id => this.card(id));
         if (cards.some(c => c.status === 'imported')) throw new Error('This card was imported and cannot be edited here. Edit it in Anki.');
         if (cards.some(c => c.noteId || ['sending', 'sent', 'dropped'].includes(c.status))) throw new Error('Only unsent editable cards can be dropped.');
+        assertShownRevisions(cards, value.revisions);
         await this.save(s => { for (const card of s.cards) if (cards.some(c => c.id === card.id)) card.status = 'dropped'; });
       } else if (name === 'approve') {
         const cards = idsInput(value.ids).map(id => this.card(id));
         if (cards.some(c => c.status === 'imported')) throw new Error('This card was imported and cannot be edited here. Edit it in Anki.');
         if (cards.some(c => c.noteId || ['sending', 'sent', 'dropped'].includes(c.status))) throw new Error('Only unsent drafts or failed cards can be approved.');
+        assertShownRevisions(cards, value.revisions);
         await this.save(s => { for (const card of s.cards) if (cards.some(c => c.id === card.id)) card.status = 'approved'; });
       } else if (name === 'unapprove') {
         const card = this.card(requiredText(value.id, 'Card'));

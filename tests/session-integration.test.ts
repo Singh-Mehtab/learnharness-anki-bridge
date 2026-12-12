@@ -10,6 +10,7 @@ import { StateStore } from '../src/anki/state.ts';
 import type { PluginFrontendContext, PluginView } from '../sdk/index.d.ts';
 import { FakeHost, settle, until } from './fake-host.ts';
 import { fakeUi } from './fake-ui.ts';
+import { shown } from './shown-revisions.ts';
 
 async function setup() {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'anki-session-integration-'));
@@ -128,7 +129,7 @@ test('saved drafts handle flag targets across Drop, but not a note edited during
     assert.deepEqual(before.nodes.map((n: any) => [n.id, n.flagged, n.pendingFlag]), [['n_a', true, false], ['n_b', true, true]]);
     const snapshot = await f.c.call('snapshot');
     const draft = snapshot.cards.find((c: any) => c.nodeId === 'n_a');
-    await f.c.call('drop', { ids: [draft.id] });
+    await f.c.call('drop', shown((await f.c.call('snapshot')).cards, [draft.id]));
     const after = (await flow()).nodes.find((n: any) => n.id === 'n_a');
     assert.equal(after.coverage.state, 'no-cards');
     assert.equal(after.flagged, true);

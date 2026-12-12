@@ -7,12 +7,15 @@ import { activate } from "../src/main.ts";
 import { connectionText } from "../src/settings-ui.ts";
 import type { PluginFrontendContext, PluginView } from "../sdk/index.d.ts";
 import { chooseMenu, delayedButtons, fakeUi } from "./fake-ui.ts";
+import { regenerationRevision } from "../src/regeneration/types.ts";
 
 type Call = { name: string; input: any };
 type Card = Record<string, unknown> & { id: string; status: string };
 const paired = () => ({ url: "http://127.0.0.1:8765/", profile: "Throwaway" });
 const card = (id: string, over: Partial<Card> = {}): Card => ({ id, nodeId: `node-${id}`, statementHash: "h", sessionId: "s1", nodeName: `Idea ${id}`, sessionName: "Session",
   kind: "recall", front: `Question ${id}`, back: "Answer", extra: "", status: "draft", ...over });
+/** The revision Review sends with Approve, Save and Drop for a card as shown. */
+const shownAs = (shown: Card): string => regenerationRevision(shown as never);
 function fixture() {
   return {
     settings: { url: "http://127.0.0.1:8765/", lastDeck: "Scratch", hasApiKey: true, tagTemplate: "{deck}::Lecture_01", systemTags: true },
@@ -391,7 +394,7 @@ test("editing previews live, warns about long cards, keeps typing through a refr
     await f.resync();
     assert.equal((f.review().querySelector("textarea") as unknown as HTMLTextAreaElement).value, "word ".repeat(32), "unsaved text survives a refresh");
     f.button("Save", f.review()).click(); await tick();
-    assert.deepEqual(f.calls.find(c => c.name === "edit")!.input, { id: "a", front: "word ".repeat(32), back: "Answer", extra: "" });
+    assert.deepEqual(f.calls.find(c => c.name === "edit")!.input, { id: "a", revision: shownAs(card("a")), front: "word ".repeat(32), back: "Answer", extra: "" });
     assert.equal(f.review().querySelector("textarea"), null);
     f.button("Edit", f.review().querySelectorAll(".ab-card")[1]!).click(); await tick();
     f.type(f.review().querySelector("textarea") as unknown as HTMLTextAreaElement, "discarded");
@@ -502,7 +505,7 @@ test("an old Approve button cannot send before the host commits its replacement"
     assert.equal(f.find("Send this card", row), undefined, "React has not committed the Send label yet");
     assert.equal(approve.textContent, "Approve");
     approve.click(); await tick(); // The still-visible DOM button pre-fix; an inert reference after disposal.
-    assert.deepEqual(f.calls.filter(c => c.name === "approve" || c.name === "send"), [{ name: "approve", input: { ids: ["a"] } }]);
+    assert.deepEqual(f.calls.filter(c => c.name === "approve" || c.name === "send"), [{ name: "approve", input: { ids: ["a"], revisions: [shownAs(card("a"))] } }]);
     assert.equal(approve.isConnected, false);
     commitButtons();
     assert.equal(f.review().querySelector("article"), row);
@@ -676,7 +679,7 @@ test("approve and send use named calls with deck, tags and destination; an empty
   try {
     assert.equal(f.button(/^Send to Anki/).disabled, true, "nothing approved yet");
     f.button("Approve", f.review().querySelector(".ab-card")!).click(); await tick();
-    assert.deepEqual(f.calls.find(c => c.name === "approve")!.input, { ids: ["a"] });
+    assert.deepEqual(f.calls.find(c => c.name === "approve")!.input, { ids: ["a"], revisions: [shownAs(card("a"))] });
     assert.equal(f.review().querySelector(".ab-card")!.getAttribute("data-status"), "approved", "the approved card stays in place");
     f.type(f.deck(), "");
     assert.equal(f.deck().value, "", "the deck field stays empty after clearing it");
@@ -725,11 +728,11 @@ test("approving all drafts and dropping all unsent cards need confirmation", asy
     assert.equal(f.calls.some(c => c.name === "approve"), false);
     f.button("Approve all drafts (2)").click(); await tick();
     f.button("Approve", f.dialog()!).click(); await tick();
-    assert.deepEqual(f.calls.find(c => c.name === "approve")!.input, { ids: ["a", "b"] });
+    assert.deepEqual(f.calls.find(c => c.name === "approve")!.input, { ids: ["a", "b"], revisions: [shownAs(card("a")), shownAs(card("b"))] });
     assert.equal(f.calls.some(c => c.name === "send"), false);
     await f.more("Drop all unsent cards (2)"); await tick();
     f.button("Drop cards", f.dialog()!).click(); await tick();
-    assert.deepEqual(f.calls.find(c => c.name === "drop")!.input, { ids: ["a", "b"] });
+    assert.deepEqual(f.calls.find(c => c.name === "drop")!.input, { ids: ["a", "b"], revisions: [shownAs(card("a", { status: "approved" })), shownAs(card("b", { status: "approved" }))] });
     assert.match(f.container.textContent!, /Nothing left to review\./, "dropped cards leave only the sent one");
   } finally { await f.dispose(); }
 });
@@ -780,7 +783,7 @@ test("Drop all unsent from an open More menu confirms the current cards after re
     assert.match(f.dialog()!.textContent!, /Drop 2 unsent cards/);
     assert.equal(f.calls.some(c => c.name === "drop"), false, "wait for confirmation of the updated count");
     f.button("Drop cards", f.dialog()!).click(); await tick();
-    assert.deepEqual(f.calls.filter(c => c.name === "drop").map(c => c.input), [{ ids: ["a", "b"] }]);
+    assert.deepEqual(f.calls.filter(c => c.name === "drop").map(c => c.input), [{ ids: ["a", "b"], revisions: [shownAs(card("a")), shownAs(card("b"))] }]);
   } finally { await f.dispose(); }
 });
 
@@ -905,7 +908,7 @@ test("the editor is read-only while a save is in flight, so late typing can't be
     assert.equal(redrawn.readOnly, true);
     assert.equal(f.button("Cancel", f.review().querySelector(".ab-card")!).disabled, true);
     release(); await tick();
-    assert.deepEqual(f.calls.find(c => c.name === "edit")!.input, { id: "a", front: "New question", back: "Answer", extra: "" });
+    assert.deepEqual(f.calls.find(c => c.name === "edit")!.input, { id: "a", revision: shownAs(card("a")), front: "New question", back: "Answer", extra: "" });
   } finally { release(); await f.dispose(); }
 });
 
@@ -930,8 +933,8 @@ test("a rejected Save unlocks the same editor so its fields can be corrected and
     f.type(front!, "Corrected question");
     save.click(); await tick();
     assert.deepEqual(f.calls.filter(c => c.name === "edit").map(c => c.input), [
-      { id: "a", front: "", back: "Keep this revised answer", extra: "Keep this hint" },
-      { id: "a", front: "Corrected question", back: "Keep this revised answer", extra: "Keep this hint" },
+      { id: "a", revision: shownAs(card("a")), front: "", back: "Keep this revised answer", extra: "Keep this hint" },
+      { id: "a", revision: shownAs(card("a")), front: "Corrected question", back: "Keep this revised answer", extra: "Keep this hint" },
     ]);
     assert.equal(f.review().querySelector("textarea"), null);
   } finally { await f.dispose(); }
@@ -1485,7 +1488,8 @@ test("FI-8: a cloze card previews as a question with [...], and the editor switc
     assert.ok(rows()[1].querySelector('textarea[aria-label="Text"]'));
     assert.ok(f.find("Insert blank", rows()[1]));
     f.button("Save", rows()[1]).click(); await tick();
-    assert.deepEqual(f.calls.find(c => c.name === "edit")!.input, { id: "f", front: "The prefix femto- means {{blank}}.", back: "\\(10^{-15}\\)", extra: "", format: "cloze" });
+    assert.deepEqual(f.calls.find(c => c.name === "edit")!.input, { id: "f", revision: shownAs(card("f", { kind: "fact", front: "The prefix femto- means {{blank}}.", back: "\\(10^{-15}\\)" })),
+      front: "The prefix femto- means {{blank}}.", back: "\\(10^{-15}\\)", extra: "", format: "cloze" });
     assert.equal(state.cards[1]!.format, "cloze");
     // Cloze to basic prefills a question; switching back before saving restores the fields exactly.
     f.button("Edit", rows()[0]).click(); await tick();

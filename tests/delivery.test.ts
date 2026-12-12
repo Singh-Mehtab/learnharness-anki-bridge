@@ -11,6 +11,7 @@ import { StateStore } from '../src/anki/state.ts';
 import type { State } from '../src/anki/state.ts';
 import { DeliveryService } from '../src/anki/delivery.ts';
 import type { PublicSnapshot, SendResult } from '../src/anki/delivery.ts';
+import { shown, shownRevision } from './shown-revisions.ts';
 
 interface Note { noteId: number; fields: Record<string, string>; deckName: string; modelName: string; tags: string[] }
 async function fixture() {
@@ -80,7 +81,7 @@ async function fixture() {
     return result.cards.at(-1)!.id;
   };
   const pair = () => service.command('pair', { confirmed: true });
-  const approve = (ids: string[]) => service.command('approve', { ids });
+  const approve = (ids: string[]) => service.command('approve', shown(service.snapshot().cards, ids));
   const send = (ids: string[], deck = 'Scratch::New', tags?: string[]) => service.command('send', { ids, deck, tags, expectedDestination: service.snapshot().destination }) as Promise<SendResult>;
   const reopen = async () => { await service.close(); store = await StateStore.open(directory); service = new DeliveryService(store); await service.activate(); };
   const close = async () => { await service.close(); server.closeAllConnections(); await new Promise<void>((resolve, reject) => server.close(e => e ? reject(e) : resolve())); await rm(directory, { recursive: true, force: true }); };
@@ -193,7 +194,7 @@ test('a stale package cannot mark an edited and reapproved card imported', async
     const a = await f.draft('First?'), b = await f.draft('Second?');
     await f.approve([a, b]);
     const result = await exportPackage(f.store.snapshot(), { ids: [a, b], deck: 'Deck' });
-    await f.service.command('edit', { id: b, front: 'Changed?', back: 'Answer', extra: '' });
+    await f.service.command('edit', { id: b, revision: shownRevision(f.snap().cards, b), front: 'Changed?', back: 'Answer', extra: '' });
     await f.approve([b]);
     const before = f.store.snapshot();
     await assert.rejects(f.service.command('markImported', { ids: result.ids, deck: result.deck, fingerprints: result.fingerprints }), /changed since/);
@@ -344,7 +345,7 @@ test('edit errors distinguish unconfirmed, confirmed and dropped cards', async (
     await f.pair();
     const id = await f.draft(); await f.approve([id]);
     const dropped = await f.draft('Another front');
-    await f.service.command('drop', { ids: [dropped] });
+    await f.service.command('drop', shown(f.snap().cards, [dropped]));
     const edit = (id: string) => f.service.command('edit', { id, front: 'Overwrite', back: 'New answer' });
     await assert.rejects(edit(dropped), { message: 'Dropped cards cannot be edited.' });
 
@@ -362,7 +363,7 @@ test('editing invalidates approval and API key is not exposed in snapshots', asy
     await f.service.command('settings', { apiKey: 'private-test-key' });
     assert.equal(f.snap().settings.hasApiKey, true); assert(!JSON.stringify(f.snap()).includes('private-test-key'));
     await f.pair(); const id = await f.draft(); await f.approve([id]);
-    await f.service.command('edit', { id, front: 'Changed', back: 'answer' });
+    await f.service.command('edit', { id, revision: shownRevision(f.snap().cards, id), front: 'Changed', back: 'answer' });
     assert.equal(f.snap().cards[0].status, 'draft'); await assert.rejects(f.send([id]), /Approve/);
     if (process.platform !== 'win32') assert.equal((await stat(path.join(f.directory, 'state.json'))).mode & 0o777, 0o600);
   } finally { await f.close(); }

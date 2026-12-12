@@ -12,6 +12,7 @@ import { graphCoverage, statementHash } from '../src/coverage/service.ts';
 import { defaultSelection, uncardedIds } from '../src/session/flow.ts';
 import { activate } from '../src/backend.ts';
 import { FakeHost, until } from './fake-host.ts';
+import { shown } from './shown-revisions.ts';
 
 const node = { id: 'n_a', name: 'Alpha', statement: 'Alpha implies beta under assumption A.' };
 const source = { ...node, statementHash: statementHash(node.statement) };
@@ -171,7 +172,7 @@ test('delivery mutation succeeds when warnings for a saved source cannot be refr
   await until(async () => (await c.call('generationStatus')).generations[0].status === 'completed');
   const [generated] = (await c.call('snapshot')).cards;
   c.ctx.learning.graph = () => { throw new Error('Graph unavailable'); };
-  const result = await c.call('approve', { ids: [generated.id] });
+  const result = await c.call('approve', shown((await c.call('snapshot')).cards, [generated.id]));
   for (const [item] of [result.cards, (await c.call('snapshot')).cards]) {
     assert.equal(item.status, 'approved'); assert.equal(item.sourceStatement, node.statement);
     assert.equal(item.sourceUnavailable, true); assert.equal(item.sourceMissing, undefined); assert.equal(item.sourceChanged, undefined);

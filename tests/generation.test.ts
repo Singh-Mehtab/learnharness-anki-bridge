@@ -19,6 +19,7 @@ import { Window } from 'happy-dom';
 import { mountReview } from '../src/review-ui.ts';
 import { fakeUi } from './fake-ui.ts';
 import type { PluginFrontendContext } from '../sdk/index.d.ts';
+import { shown, shownRevision } from './shown-revisions.ts';
 
 const result = (nodeIds: string[], skip: string[] = []) => ({ targets: nodeIds.map(nodeId => skip.includes(nodeId)
   ? { nodeId, cards: [], skipReason: 'Nothing worth testing beyond the statement.' }
@@ -274,9 +275,9 @@ for (const mode of ['edit during writing', 'drop before restart'] as const) {
       assert.match(host.workers.starts[1].prompt, /Earlier drafts from this run/);
       const draft = (await c.call('generationStatus')).cards[0];
       if (mode === 'edit during writing') {
-        await c.call('edit', { id: draft.id, front: 'What was measured during the second experiment?', back: 'Temperature.' });
+        await c.call('edit', { id: draft.id, revision: shownRevision((await c.call('snapshot')).cards, draft.id), front: 'What was measured during the second experiment?', back: 'Temperature.' });
       } else {
-        await c.call('drop', { ids: [draft.id] });
+        await c.call('drop', shown((await c.call('snapshot')).cards, [draft.id]));
         await close();
         // Recreate a crash after acceptance but before the task ID save.
         const saved = JSON.parse(await readFile(statePath(directory), 'utf8'));
@@ -311,7 +312,7 @@ test('marking an earlier draft imported does not invalidate a running request', 
     await until(() => host.workers.starts.length === 2);
     assert.match(host.workers.starts[1].prompt, /Earlier drafts from this run/);
     const card = (await c.call('generationStatus')).cards[0];
-    await c.call('approve', { ids: [card.id] });
+    await c.call('approve', shown((await c.call('snapshot')).cards, [card.id]));
     await c.call('markImported', { ids: [card.id], fingerprints: [packageFingerprint(card)], deck: 'Synthetic' });
     host.workers.succeed('task-2', { targets: [{ nodeId: 'n_b', cards: [{ kind: 'fact', front: 'What type of system conserves beta?', back: 'Closed system.' }] }] });
     await until(async () => (await c.call('generationStatus')).generations[0].status !== 'running');
@@ -422,14 +423,14 @@ test('confirmed generation applies validated results once as editable drafts wit
     assert.equal(snap.generations[0].tasks[0].status, 'applied');
     assert.equal(snap.generations[0].tasks[0].result.targets[1].skipReason, 'Nothing worth testing beyond the statement.');
     // Generated drafts use the normal edit/drop/approve flow.
-    await c.call('edit', { id: card.id, front: 'Edited?', back: 'Yes.' });
+    await c.call('edit', { id: card.id, revision: shownRevision((await c.call('snapshot')).cards, card.id), front: 'Edited?', back: 'Yes.' });
     host.nodes[0].statement = 'Alpha implies beta under assumption B.';
     snap = await c.call('generationStatus');
     assert.equal(snap.cards[0].sourceChanged, true); assert.equal(snap.cards[0].front, 'Edited?');
     host.nodes = host.nodes.slice(1);
     snap = await c.call('generationStatus');
     assert.equal(snap.cards[0].sourceMissing, true); assert.equal(snap.cards[0].sourceChanged, false);
-    await c.call('drop', { ids: [card.id] });
+    await c.call('drop', shown((await c.call('snapshot')).cards, [card.id]));
     await assert.rejects(c.call('approve', { ids: [card.id] }), /Only unsent/);
     await assert.rejects(c.call('generate', { preflightId: 'unknown' }), /expired/);
   } finally { await close(); }
@@ -520,7 +521,7 @@ test('restart applies finished host results exactly once and interrupts unfinish
   let snap = await c.call('generationStatus');
   assert.equal(snap.cards.length, 1); assert.equal(snap.generations[0].status, 'completed');
   const id = snap.cards[0].id;
-  await c.call('drop', { ids: [id] });
+  await c.call('drop', shown((await c.call('snapshot')).cards, [id]));
   await close();
   c = host.context(directory); close = await activate(c.ctx);
   snap = await c.call('generationStatus');
@@ -778,7 +779,7 @@ test('cross-request omissions use exact live content and preserve distinct cards
     host.workers.succeed('task-1', { targets: [{ nodeId: 'n_a', cards: [duplicate] }] });
     await until(() => host.workers.starts.length === 2);
     const first = (await c.call('generationStatus')).cards[0];
-    await c.call('approve', { ids: [first.id] });
+    await c.call('approve', shown((await c.call('snapshot')).cards, [first.id]));
     const fullResult = { targets: [{ nodeId: 'n_b', cards: [duplicate, ...distinct] }] };
     host.workers.succeed('task-2', fullResult);
     await until(async () => (await c.call('generationStatus')).generations[0].status === 'completed');
@@ -806,8 +807,8 @@ test('cross-request omissions use exact live content and preserve distinct cards
     snap = await again('n_b', blank.id);
     assert.equal(snap.cards.length, 5);
     assert.equal(snap.cards.at(-1).nodeId, 'n_b');
-    await c.call('drop', { ids: [snap.cards.at(-1).id] });
-    await c.call('edit', { id: first.id, front: 'My edited question?', back: duplicate.back, extra: duplicate.extra });
+    await c.call('drop', shown((await c.call('snapshot')).cards, [snap.cards.at(-1).id]));
+    await c.call('edit', { id: first.id, revision: shownRevision((await c.call('snapshot')).cards, first.id), front: 'My edited question?', back: duplicate.back, extra: duplicate.extra });
     snap = await again('n_a');
     assert.equal(snap.cards.length, 6, 'edited and dropped originals do not suppress');
     assert.equal(snap.cards[0].front, 'My edited question?');
