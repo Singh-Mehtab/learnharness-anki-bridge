@@ -108,6 +108,7 @@ export function mountDrafting(ctx: PluginFrontendContext, ideasHost: HTMLElement
   const picker = new CoveragePicker({
     ctx, signal, reviewWaiting,
     empty: () => loading ? "Loading ideas…" : scope ? "No ideas yet." : "No ideas yet. Teach a session first.",
+    wholeGraph: () => !scope,
     changed: source => { if (source === "user") choiceRevision++; invalidate(); syncWrite(); },
     mutate: (name, node) => { invalidate(); void run(async () => {
       try { await ctx.call(name, { nodeId: node.id, statementHash: node.statementHash }); }
@@ -457,7 +458,8 @@ export function mountDrafting(ctx: PluginFrontendContext, ideasHost: HTMLElement
       if (!picker.ids.length) throw new Error("Select an idea first.");
       const input = {
         nodeIds: picker.ids, backfillNodeIds: picker.backfillNodeIds,
-        ...(scope && { flagScopes: picker.flagScopes, independentNodeIds: picker.independentNodeIds }),
+        // The whole graph sends flag scopes only when the learner included a request.
+        ...((scope || picker.flagScopes.length) && { flagScopes: picker.flagScopes, independentNodeIds: picker.independentNodeIds }),
       };
       await estimateAndStart(() => ctx.call<Preflight>("preflight", input));
     }, false) });

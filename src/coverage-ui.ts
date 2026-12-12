@@ -8,8 +8,8 @@ export interface CoverageRow {
   id: string; name: string; statement: string; statementHash?: string;
   cards: CardCounts; coverage?: Coverage; flagged?: boolean;
 }
-export interface CoverageFlag { id: string; revision?: string; note: string; nodeIds: string[]; pendingNodeIds: string[] }
-export type CoverageView = Omit<CoverageContext, "nodes" | "missing" | "pairingKey"> & { nodes: CoverageRow[]; missing?: CoverageRow[]; pairingKey?: string; flags?: CoverageFlag[] };
+export interface CoverageFlag { id: string; revision?: string; note: string; nodeIds: string[]; pendingNodeIds: string[]; sessionTitle?: string }
+export type CoverageView = Omit<CoverageContext, "nodes" | "missing" | "pairingKey" | "flags"> & { nodes: CoverageRow[]; missing?: CoverageRow[]; pairingKey?: string; flags?: CoverageFlag[] };
 
 const DOTS = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>';
 
@@ -34,7 +34,7 @@ export class CoveragePicker {
   readonly root = el("div", undefined, "ab-ideas");
   private readonly toolbar = el("div", undefined, "ab-ideas-toolbar");
   private readonly quick = el("div", undefined, "ab-ideas-quick");
-  private readonly groupHelp = el("p", "Idea checkboxes select ideas separately from the reply requests.", "ab-muted ab-flag-group-help");
+  private readonly groupHelp = el("p", undefined, "ab-muted ab-flag-group-help");
   private readonly rows = el("ul", undefined, "ab-idea-list");
   private readonly history = el("details", undefined, "ab-ideas-history");
   private readonly historySummary = el("summary");
@@ -60,6 +60,8 @@ export class CoveragePicker {
     changed(source: "read" | "user"): void;
     mutate(name: "dismissNode" | "restoreNode", node: CoverageRow): void; reviewWaiting?: (nodeId: string) => void;
     empty?: () => string;
+    /** The whole graph lists every session's pending flag requests, but starts with none included. */
+    wholeGraph?: () => boolean;
   };
   constructor(options: CoveragePicker["options"]) {
     this.options = options;
@@ -146,7 +148,7 @@ export class CoveragePicker {
     this.prune(false, allowed);
     const scopes = new Map(this.scopes);
     for (const flag of view.flags ?? []) {
-      if (this.overriddenFlags.has(flag.id)) continue;
+      if (this.overriddenFlags.has(flag.id) || this.options.wholeGraph?.()) continue;
       const pruned = this.prunedDefaults.get(flag.id);
       const defaults = new Set(flag.pendingNodeIds.filter(id => allowed.has(id) && !pruned?.has(id)));
       if (defaults.size) scopes.set(flag.id, defaults);
@@ -246,7 +248,8 @@ export class CoveragePicker {
     const eligible = candidates.filter(n => this.eligible(n)).map(n => n.id);
     const row = el("li", undefined, "ab-flag-group-row");
     const group = el("fieldset", undefined, "ab-flag-group");
-    const legend = el("legend", `Flag ${number} · ${plural(candidates.length, "candidate")}`);
+    const from = this.options.wholeGraph?.() && flag.sessionTitle ? ` from ${flag.sessionTitle}` : "";
+    const legend = el("legend", `Flag ${number}${from} · ${plural(candidates.length, "candidate")}`);
     const note = el("p", flag.note ? `Note: ${flag.note}` : "No note: request cards for the included ideas.", "ab-flag-group-note");
     const label = el("label", undefined, "ab-flag-group-toggle");
     const box = el("input"); box.type = "checkbox"; box.checked = included > 0; box.disabled = this.stale || !eligible.length;
@@ -292,6 +295,9 @@ export class CoveragePicker {
       this.rows.append(this.renderFlag(flag, index + 1, candidates));
     });
     this.groupHelp.hidden = !grouped.size;
+    this.groupHelp.textContent = this.options.wholeGraph?.()
+      ? "Flag requests waiting in your sessions start off here. Include one to write its ideas with its note. Idea checkboxes select ideas on their own."
+      : "Idea checkboxes select ideas separately from the reply requests.";
     if (!current.length) {
       const empty = el("li", this.view.nodes.length ? "No matches." : this.options.empty?.() ?? "No ideas yet.", "ab-empty");
       this.rows.append(empty);

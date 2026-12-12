@@ -211,6 +211,28 @@ for (const recover of [false, true]) test(`a saved note answer handles the uncha
   } finally { await f.close(); }
 });
 
+test('the whole graph lists pending flag requests, sends an included note once, and drops an answered request', async () => {
+  const f = await setup();
+  try {
+    f.host.nodes[0].provenance!.push({ chatId: 'c1', messageId: 'm2' });
+    const flag = await f.c.call('flag', { sessionId: 'c1', messageIds: ['m2'], note: 'Recall the required condition.' });
+    const view = (await f.c.call('sessionFlow', { sessionId: 'c1' })).flags[0];
+    const listed = async () => (await f.c.call('coverageContext')).flags;
+    assert.deepEqual(await listed(), [{ id: flag.id, revision: view.revision, note: flag.note, nodeIds: view.nodeIds, pendingNodeIds: view.nodeIds,
+      sessionId: 'c1', sessionTitle: 'Scratch session' }]);
+    const p = await f.c.call('preflight', { nodeIds: view.nodeIds, backfillNodeIds: [], independentNodeIds: [],
+      flagScopes: [{ id: flag.id, revision: view.revision, nodeIds: view.nodeIds }] });
+    await f.c.call('generate', { preflightId: p.preflightId });
+    await until(() => f.host.workers.starts.length === 1, 'worker started');
+    assert.equal(f.host.workers.starts[0].prompt.split(flag.note).length, 2, 'the note appears once in the prompt');
+    f.host.workers.succeed('task-1', { targets: view.nodeIds.map((nodeId: string, i: number) => i
+      ? { nodeId, cards: [], skipReason: 'Does not answer the note.' }
+      : { nodeId, flagMatches: [flag.id], cards: [{ kind: 'fact', front: 'Which condition is required for the first result in this lecture to hold?', back: 'Assumption A.' }] }) });
+    await until(async () => (await f.c.call('generationStatus')).generations[0].status === 'completed', 'generation settled');
+    assert.deepEqual(await listed(), []);
+  } finally { await f.close(); }
+});
+
 test('an oversized noted group is not split and does not block independent writing', async () => {
   const f = await setup();
   try {

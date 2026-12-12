@@ -560,6 +560,33 @@ test("session preflight keeps overlap, group choices and direct choices separate
   } finally { await f.close(); }
 });
 
+test("the whole graph lists pending flag requests unticked and sends one only when the learner includes it", async () => {
+  const f = setup();
+  try {
+    f.graph.nodes.push({ ...f.graph.nodes[0], id: "n_b", name: "Beta", statement: "Beta follows from alpha.", statementHash: "b".repeat(64), coverage: coverage() });
+    f.graph.flags = [{ id: "f1", revision: "r1", note: "Ask about the exception", nodeIds: ["n_a", "n_b"], pendingNodeIds: ["n_a", "n_b"], sessionId: "s1", sessionTitle: "Session one" }];
+    await f.panel.setScope(undefined); await tick();
+    const toggle = () => f.ideas.querySelector<HappyInput>('input[aria-label="Include flag 1 request"]')!;
+    const direct = (name: string) => f.ideas.querySelector<HappyInput>(`input[aria-label="Select ${name} directly"]`)!;
+    const estimate = async (count: number, input: unknown) => {
+      f.button(`Write cards for ${count} ${count === 1 ? "idea" : "ideas"}`).click(); await tick();
+      assert.deepEqual(f.calls.filter(c => c.name === "preflight").at(-1)!.input, input);
+      f.button("Cancel").click(); await tick();
+    };
+    assert.equal(toggle().checked, false);
+    assert.match(toggle().closest("fieldset")!.textContent!, /Flag 1 from Session one · 2 candidates.*Ask about the exception.*0 of 2 included/);
+    assert.match(f.text(), /No ideas selected/);
+    assert.match(f.text(), /Flag requests waiting in your sessions start off here\. Include one to write its ideas with its note\./);
+    // A direct tick writes the idea on its own, with no flag scope or note.
+    direct("Alpha").click(); await tick();
+    await estimate(1, { nodeIds: ["n_a"], backfillNodeIds: [] });
+    // Including the request adds its shown candidates and its scope once; the direct tick stays separate.
+    toggle().click(); await tick();
+    await estimate(2, { nodeIds: ["n_a", "n_b"], backfillNodeIds: [], flagScopes: [{ id: "f1", revision: "r1", nodeIds: ["n_a", "n_b"] }], independentNodeIds: ["n_a"] });
+    assert.equal(f.calls.some(c => c.name === "generate"), false);
+  } finally { await f.close(); }
+});
+
 test("a handoff selection replaces the choice and resets search without starting anything", async () => {
   const f = setup();
   try {

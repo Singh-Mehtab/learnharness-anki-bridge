@@ -3,7 +3,7 @@ import type { PluginBackendContext } from '../../sdk/index.d.ts';
 import type { DeliveryService } from '../anki/delivery.ts';
 import type { StateStore } from '../anki/state.ts';
 import { graphCoverage, statementHash } from '../coverage/service.ts';
-import type { Coverage, CoverageNode } from '../coverage/flow.ts';
+import type { Coverage, CoverageNode, PendingFlag } from '../coverage/flow.ts';
 import { extractedMessageIds } from './extraction.ts';
 import {
   failedOutputCallIds, flagIdeaHandled, flagRevision, matchFlag, MAX_FLAG_MESSAGES, MAX_FLAGS, normalizeNote, sessionNodeIds, teacherProse,
@@ -171,6 +171,12 @@ export class SessionService {
     });
     const listedIds = new Set(sessions.map(s => s.id));
     return { sessions, unresolved: views.filter(v => v.status !== 'matched' || !listedIds.has(v.sessionId)) };
+  }
+
+  /** Flag requests with ideas still waiting, from every session, for the whole-graph picker. */
+  pendingFlags(): PendingFlag[] {
+    return this.views(this.store.snapshot().flags, this.graph()).filter(f => f.pendingNodeIds.length)
+      .map(f => ({ id: f.id, revision: flagRevision(f), note: f.note, nodeIds: f.nodeIds, pendingNodeIds: f.pendingNodeIds, sessionId: f.sessionId, sessionTitle: f.sessionTitle }));
   }
 
   private sessionFlow(input: Record<string, unknown>): SessionFlow {
