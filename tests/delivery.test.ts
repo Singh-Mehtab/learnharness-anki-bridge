@@ -18,6 +18,7 @@ async function fixture() {
   let profile: string | null = 'Throwaway';
   let fields: string[] = [];
   let css = '';
+  let templates: Record<string, { Front: string; Back: string }> = { 'Card 1': { Front: '{{Front}}', Back: '{{Back}}' } };
   let nextId = 100;
   let failFront = '';
   let dropAfterAdd = false;
@@ -43,7 +44,7 @@ async function fixture() {
       else if (action === 'modelFieldNames') result = fields;
       else if (action === 'findModelsByName') result = params.modelNames.map((name: string) => ({ name, type: 0, css }));
       else if (action === 'modelStyling') result = { css };
-      else if (action === 'modelTemplates') result = { 'Card 1': { Front: '{{Front}}', Back: '{{Back}}' } };
+      else if (action === 'modelTemplates') result = templates;
       else if (action === 'createModel') { fields = [...params.inOrderFields]; css = params.css; result = { id: 1, name: 'LearnHarness Basic' }; }
       else if (action === 'modelFieldAdd') { fields.push(params.fieldName); }
       else if (action === 'createDeck') result = 1;
@@ -85,7 +86,7 @@ async function fixture() {
   const reopen = async () => { await service.close(); store = await StateStore.open(directory); service = new DeliveryService(store); await service.activate(); };
   const close = async () => { await service.close(); server.closeAllConnections(); await new Promise<void>((resolve, reject) => server.close(e => e ? reject(e) : resolve())); await rm(directory, { recursive: true, force: true }); };
   return { directory, url, calls, notes, errors, snap, draft, pair, approve, send, reopen, close, addEntered, addCompleted, get service() { return service; }, get store() { return store; },
-    setProfile: (v: string | null) => { profile = v; }, setFields: (v: string[]) => { fields = v; }, setCss: (v: string) => { css = v; },
+    setProfile: (v: string | null) => { profile = v; }, setFields: (v: string[]) => { fields = v; }, setCss: (v: string) => { css = v; }, setTemplates: (v: typeof templates) => { templates = v; },
     failFront: (v: string) => { failFront = v; }, dropAfterAdd: () => { dropAfterAdd = true; }, switchAfterAdd: () => { switchAfterAdd = true; }, gate: (v: Promise<void>) => { addGate = v; }, gateDecks: (v: Promise<void>) => { deckGate = v; }, gateVersion: (v: Promise<void>) => { versionGate = v; } };
 }
 
@@ -309,6 +310,18 @@ test('note fields and ownership are checked on every send, never silently repair
     const c = await f.draft('Third prompt'); await f.approve([c]); f.setCss('user model');
     await assert.rejects(f.send([c]), /own|marker|Anki Bridge|LearnHarness/i); assert.equal(f.notes.length, 2);
     await assert.rejects(f.service.command('updateStyling', {}), /Confirm/);
+  } finally { await f.close(); }
+});
+
+test('a send refuses a note type with an extra template, so Anki cannot add an unreviewed reverse card', async () => {
+  const f = await fixture();
+  try {
+    await f.pair(); const a = await f.draft(); await f.approve([a]); await f.send([a]);
+    const b = await f.draft('New prompt'); await f.approve([b]);
+    f.setTemplates({ 'Card 1': { Front: '{{Front}}', Back: '{{Back}}' }, 'Card 2': { Front: '{{Back}}', Back: '{{Front}}' } });
+    await assert.rejects(f.send([b]), /exactly one template named "Card 1" before cards can be sent/);
+    assert.equal(f.notes.length, 1);
+    assert.equal(f.snap().cards.find(c => c.id === b)!.status, 'approved');
   } finally { await f.close(); }
 });
 

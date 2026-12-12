@@ -324,6 +324,8 @@ export function mountDrafting(ctx: PluginFrontendContext, ideasHost: HTMLElement
         }, false) }));
         if (!pendingResult) activityWidgets.push(button(ctx, actions, signal, { label: "Dismiss", onClick: () => run(async () => {
           await snapshot("dismissGeneration", { id: generation.id });
+          // Hiding a batch also hides its repeat skips in Review.
+          await onCardsChanged();
         }, false) }));
       }
       const skipped = [...generation.skipped, ...applied.flatMap(t => (t.result?.targets ?? []).flatMap(x => {

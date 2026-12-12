@@ -254,7 +254,7 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
       if (alive()) { state = next; await options.onChanged(); }
       return next;
     } catch (error) {
-      if ((name === "send" || name === "generate" || name === "regenerateCard" || name === "acceptRegeneration" || name === "keepOriginalCard" || name === "retryRegenerationResult" || name === "rewriteAnyway") && alive()) {
+      if ((name === "send" || name === "generate" || name === "dismissRepeatSkip" || name === "regenerateCard" || name === "acceptRegeneration" || name === "keepOriginalCard" || name === "retryRegenerationResult" || name === "rewriteAnyway") && alive()) {
         // A failed or stale action can still leave a different saved snapshot.
         try { const fresh = await ctx.call<Snapshot>("snapshot"); if (alive()) { state = fresh; await options.onChanged(); } } catch { /* Keep the send error. */ }
       }
@@ -523,7 +523,8 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
 
   const atShown = (card: Card) => !!state?.destination && card.destination?.url === state.destination.url && card.destination.profile === state.destination.profile;
   const sentCardsHere = () => (state?.cards ?? []).filter(c => c.status === "sent" && atShown(c));
-  const unsentCards = () => (state?.cards ?? []).filter(c => ["draft", "approved", "failed"].includes(c.status) && c.noteId === undefined);
+  // A card being rewritten cannot be dropped until its rewrite is settled.
+  const unsentCards = () => (state?.cards ?? []).filter(c => !c.regeneration && ["draft", "approved", "failed"].includes(c.status) && c.noteId === undefined);
   const hasUnconfirmedSends = () => (state?.cards ?? []).some(c => c.status === "sending");
 
   function openManual(): void {
@@ -888,6 +889,7 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
         repeatCardPreview(ctx, current ? live.nodeName || "Covering card" : "Earlier card at write time (since changed or unavailable)", covering, s));
       const actions = el("div", undefined, "ab-card-foot");
       button(ctx, actions, s, { label: "Write anyway", disabled: running, onClick: () => run(() => writeAnyway(ref)) });
+      button(ctx, actions, s, { label: "Dismiss", onClick: () => run(async () => { await call("dismissRepeatSkip", ref); return "Dismissed the skipped idea."; }) });
       row.append(actions); repeatSkips.append(row);
     }
   }

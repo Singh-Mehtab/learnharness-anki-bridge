@@ -646,6 +646,56 @@ for (const saveWarn of [false, true]) test(`Review runs a confirmed Write anyway
   } finally { await f.dispose(); }
 });
 
+test("Review dismisses a repeat skip, and hides skips from a dismissed batch", async () => {
+  const state = fixture();
+  const covering = { id: "earlier", front: "Earlier question", back: "Earlier answer" };
+  state.cards = [card(covering.id, { ...covering, status: "sent" })];
+  const skipped = (id: string, nodeId: string, name: string) => ({ id, status: "completed", tasks: [{ requestId: "r", status: "applied",
+    input: { targets: [{ nodeId, name, earlierRepeatCandidates: [covering] }] },
+    result: { targets: [{ nodeId, cards: [], skipReason: "Same recall task.", earlierRepeatOf: covering.id }] } }] }) as Record<string, unknown>;
+  const generations = [skipped("g", "n", "Skipped idea"), { ...skipped("old", "m", "Old batch idea"), hidden: true }];
+  const f = await setup({ state, handler: (name, input) => {
+    if (name === "snapshot") return { ...state, generations };
+    if (name === "dismissRepeatSkip") {
+      generations[0] = { ...generations[0], dismissedRepeatSkips: [{ requestId: input.requestId, nodeId: input.nodeId }] };
+      return { ...state, generations };
+    }
+  } });
+  try {
+    const skip = f.container.querySelector(".ab-repeat-skips")!;
+    assert.match(skip.textContent!, /Skipped idea/);
+    assert.doesNotMatch(skip.textContent!, /Old batch idea/);
+    f.button("Dismiss", skip).click(); await tick();
+    assert.deepEqual(f.calls.find(c => c.name === "dismissRepeatSkip")?.input, { generationId: "g", requestId: "r", nodeId: "n" });
+    assert.equal(skip.hasAttribute("hidden"), true);
+    assert.doesNotMatch(skip.textContent!, /Skipped idea/);
+  } finally { await f.dispose(); }
+});
+
+test("a failed dismissRepeatSkip refreshes Review from snapshot", async () => {
+  const state = fixture();
+  const covering = { id: "earlier", front: "Earlier question", back: "Earlier answer" };
+  state.cards = [card(covering.id, { ...covering, status: "sent" })];
+  const generations = [{ id: "g", status: "completed", tasks: [{ requestId: "r", status: "applied",
+    input: { targets: [{ nodeId: "n", name: "Skipped idea", earlierRepeatCandidates: [covering] }] },
+    result: { targets: [{ nodeId: "n", cards: [], skipReason: "Same recall task.", earlierRepeatOf: covering.id }] } }] }] as Record<string, unknown>[];
+  const f = await setup({ state, handler: (name, input) => {
+    if (name === "snapshot") return { ...state, generations };
+    if (name === "dismissRepeatSkip") {
+      generations[0] = { ...generations[0], dismissedRepeatSkips: [{ requestId: input.requestId, nodeId: input.nodeId }] };
+      throw new Error("Could not confirm the save.");
+    }
+  } });
+  try {
+    const skip = f.container.querySelector(".ab-repeat-skips")!;
+    const snapshotsBefore = f.calls.filter(c => c.name === "snapshot").length;
+    f.button("Dismiss", skip).click(); await tick();
+    assert.equal(f.calls.filter(c => c.name === "snapshot").length, snapshotsBefore + 1);
+    assert.equal(skip.hasAttribute("hidden"), true);
+    assert.match(f.container.textContent!, /Could not confirm the save/);
+  } finally { await f.dispose(); }
+});
+
 test("approve and send use named calls with deck, tags and destination; an empty deck explains itself", async () => {
   const state = fixture(); state.cards = [card("a"), card("b")];
   const f = await setup({ state });
@@ -755,6 +805,18 @@ test("Drop all unsent from an open More menu confirms the current cards after re
     await chooseMenu("Drop all unsent cards (1)"); await tick();
     assert.match(f.dialog()!.textContent!, /Drop 2 unsent cards/);
     assert.equal(f.calls.some(c => c.name === "drop"), false, "wait for confirmation of the updated count");
+    f.button("Drop cards", f.dialog()!).click(); await tick();
+    assert.deepEqual(f.calls.filter(c => c.name === "drop").map(c => c.input), [{ ids: ["a", "b"] }]);
+  } finally { await f.dispose(); }
+});
+
+test("Drop all unsent leaves a card that is being rewritten out of the count and the drop", async () => {
+  const state = fixture();
+  state.cards = [card("a"), card("b", { status: "approved" }), card("c", { regeneration: { requestId: "r1", status: "running" } })];
+  const f = await setup({ state });
+  try {
+    await f.more("Drop all unsent cards (2)"); await tick();
+    assert.match(f.dialog()!.textContent!, /Drop 2 unsent cards/);
     f.button("Drop cards", f.dialog()!).click(); await tick();
     assert.deepEqual(f.calls.filter(c => c.name === "drop").map(c => c.input), [{ ids: ["a", "b"] }]);
   } finally { await f.dispose(); }
