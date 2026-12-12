@@ -110,6 +110,15 @@ function checkFields(spec: NoteTypeSpec, fields: string[]): void {
   if (missing.length) fail(`"${spec.name}" is missing fields: ${missing.join(", ")}. Use Add missing fields to repair it.`);
 }
 
+// AnkiConnect updates named templates; it cannot rename or remove extra ones.
+// An extra template would make an unreviewed card (e.g. a reverse) for every note sent.
+async function checkTemplates(client: AnkiClient, spec: NoteTypeSpec, before: string): Promise<void> {
+  const templates = await client.call<Record<string, { Front: string; Back: string }>>("modelTemplates", { modelName: spec.name });
+  if (Object.keys(templates).length !== 1 || !Object.hasOwn(templates, spec.templateName)) {
+    fail(`"${spec.name}" must have exactly one template named "${spec.templateName}" before ${before}. Fix its templates in Anki first.`);
+  }
+}
+
 export async function ensureNoteType(client: AnkiClient, spec: NoteTypeSpec = BASIC_NOTE_TYPE): Promise<void> {
   const names = await client.call<string[]>("modelNames");
   if (!names.includes(spec.name)) {
@@ -122,6 +131,7 @@ export async function ensureNoteType(client: AnkiClient, spec: NoteTypeSpec = BA
     });
   }
   checkFields(spec, await inspect(client, spec));
+  await checkTemplates(client, spec, "cards can be sent");
 }
 
 export async function repairFields(client: AnkiClient, spec: NoteTypeSpec = BASIC_NOTE_TYPE): Promise<void> {
@@ -138,12 +148,7 @@ export async function repairFields(client: AnkiClient, spec: NoteTypeSpec = BASI
 
 export async function updateStyling(client: AnkiClient, spec: NoteTypeSpec = BASIC_NOTE_TYPE): Promise<void> {
   checkFields(spec, await inspect(client, spec));
-  // AnkiConnect updates named templates; it cannot rename or remove extra ones.
-  // Refuse an altered template set rather than silently leaving reverse cards behind.
-  const templates = await client.call<Record<string, { Front: string; Back: string }>>("modelTemplates", { modelName: spec.name });
-  if (Object.keys(templates).length !== 1 || !Object.hasOwn(templates, spec.templateName)) {
-    fail(`"${spec.name}" must have exactly one template named "${spec.templateName}" before styling can be updated. Fix its templates in Anki first.`);
-  }
+  await checkTemplates(client, spec, "styling can be updated");
   await client.call("updateModelStyling", { model: { name: spec.name, css: spec.css } });
   await client.call("updateModelTemplates", {
     model: { name: spec.name, templates: { [spec.templateName]: { Front: spec.front, Back: spec.back } } },

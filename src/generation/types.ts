@@ -99,6 +99,8 @@ export interface Generation {
   repeatOverride?: EarlierRepeatSkipRef;
   /** Dismissed from the page by the learner (0.7.0). */
   hidden?: boolean;
+  /** Repeat skips the learner dismissed from Review (0.9.1). The results stay in history. */
+  dismissedRepeatSkips?: { requestId: string; nodeId: string }[];
 }
 export const defaultGenerationSettings = (): GenerationSettings => ({
   cardsPerNode: 2, enabledKinds: [...DEFAULT_KINDS], model: null,
@@ -189,6 +191,10 @@ export function validateGenerations(settings: unknown, generations: unknown): vo
     if (g.repeatOverride !== undefined && (!object(g.repeatOverride) || typeof g.repeatOverride.generationId !== 'string' || !g.repeatOverride.generationId
       || typeof g.repeatOverride.requestId !== 'string' || !g.repeatOverride.requestId || g.nodeIds.length !== 1 || g.repeatOverride.nodeId !== g.nodeIds[0])) throw new Error('Invalid Write anyway reference.');
     if (g.hidden !== undefined && typeof g.hidden !== 'boolean') throw new Error('Invalid generation visibility.');
+    if (g.dismissedRepeatSkips !== undefined && (!Array.isArray(g.dismissedRepeatSkips) || !g.dismissedRepeatSkips.every((d: unknown, i, all) => object(d)
+      && typeof d.requestId === 'string' && (g.tasks as unknown[]).some(t => object(t) && t.requestId === d.requestId)
+      && typeof d.nodeId === 'string' && (g.nodeIds as string[]).includes(d.nodeId)
+      && all.findIndex((o: unknown) => object(o) && o.requestId === d.requestId && o.nodeId === d.nodeId) === i))) throw new Error('Invalid repeat skip dismissal.');
     if (g.modelSpec !== undefined && !(object(g.modelSpec) && typeof g.modelSpec.provider === 'string' && !!g.modelSpec.provider && typeof g.modelSpec.id === 'string' && !!g.modelSpec.id && (g.modelSpec.thinkingLevel === undefined || typeof g.modelSpec.thinkingLevel === 'string'))) throw new Error('Invalid generation model.');
     if (g.modelSpec === undefined && g.status === 'running' && !g.settings.model) throw new Error('Invalid generation model.');
     ids.add(g.id);

@@ -53,7 +53,7 @@ test("ensureNoteType creates one owned model and verifies ownership and fields e
   assert.doesNotMatch(JSON.stringify(client.templates), /LH_ID|LH_Node/);
   client.calls = [];
   await ensureNoteType(client);
-  assert.deepEqual(client.calls.map(({ action }) => action), ["modelNames", "modelStyling", "modelFieldNames", "findModelsByName"]);
+  assert.deepEqual(client.calls.map(({ action }) => action), ["modelNames", "modelStyling", "modelFieldNames", "findModelsByName", "modelTemplates"]);
   assert.equal(mutations(client).length, 0);
 });
 
@@ -119,6 +119,20 @@ test("explicit update refuses extra/reverse or renamed templates without mutatio
     const client = new FakeAnki();
     client.templates = templates;
     await assert.rejects(updateStyling(client), /exactly one template/);
+    assert.equal(mutations(client).length, 0);
+  }
+});
+
+test("ensureNoteType refuses extra/reverse or renamed templates before sending, without mutation", async () => {
+  const templateSets: Record<string, { Front: string; Back: string }>[] = [
+    { "Card 1": { Front: "front", Back: "back" }, Reverse: { Front: "back", Back: "front" } },
+    { Renamed: { Front: "front", Back: "back" } },
+    {},
+  ];
+  for (const templates of templateSets) {
+    const client = new FakeAnki();
+    client.templates = templates;
+    await assert.rejects(ensureNoteType(client), /exactly one template named "Card 1" before cards can be sent/);
     assert.equal(mutations(client).length, 0);
   }
 });

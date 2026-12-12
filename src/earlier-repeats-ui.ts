@@ -10,8 +10,10 @@ export function earlierRepeatSkips(generations: readonly Generation[], cards: re
   const written = new Set(cards.map(c => JSON.stringify([c.generationId, c.nodeId])));
   const handled = new Set(generations.filter(g => g.repeatOverride && (g.status === 'running' || g.tasks.some(t => t.resultPending) ||
     written.has(JSON.stringify([g.id, g.repeatOverride.nodeId])))).map(g => skipKey(g.repeatOverride!)));
-  return [...generations].reverse().flatMap(g => g.tasks.flatMap(t => t.result?.targets.flatMap(result => {
+  // A dismissed batch hides its skips too; a hidden Write anyway batch still handles its skip above.
+  return [...generations].reverse().filter(g => !g.hidden).flatMap(g => g.tasks.flatMap(t => t.result?.targets.flatMap(result => {
     if (!result.earlierRepeatOf || t.status !== 'applied') return [];
+    if (g.dismissedRepeatSkips?.some(d => d.requestId === t.requestId && d.nodeId === result.nodeId)) return [];
     const ref = { generationId: g.id, requestId: t.requestId, nodeId: result.nodeId };
     if (handled.has(skipKey(ref))) return [];
     const target = t.input.targets.find(n => n.nodeId === result.nodeId);
