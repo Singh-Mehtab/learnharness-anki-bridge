@@ -97,6 +97,38 @@ test('FI-8: a mixed batch creates LearnHarness Cloze and sends each card with it
   } finally { await f.close(); }
 });
 
+test('a mixed batch checks both note types before the first note, in either order', async () => {
+  for (const clozeFirst of [false, true]) {
+    const f = await fixture();
+    try {
+      const basic = await f.draft({ front: 'What is \\(\\hbar c\\) in MeV fm?', back: '\\(197.3\\)' });
+      const cloze = await f.draft(HBAR);
+      const ids = clozeFirst ? [cloze, basic] : [basic, cloze];
+      await f.service.command('approve', { ids });
+      f.models.set(CLOZE_MODEL_NAME, { isCloze: true, fields: ['Text', 'Extra', 'Source', 'LH_ID'], css: CLOZE_CSS, templates: {} });
+      await assert.rejects(f.send(ids), /LH_Node|field/i);
+      assert.equal(f.calls.filter(c => c.action === 'addNote').length, 0, `nothing sent, cloze first: ${clozeFirst}`);
+      assert.deepEqual(f.store.snapshot().cards.map(c => c.status), ['approved', 'approved']);
+    } finally { await f.close(); }
+  }
+});
+
+test('a batch that stops partway reports what was sent and what was not, and keeps the per-note check', async () => {
+  const f = await fixture();
+  try {
+    const first = await f.draft({ front: 'What is \\(\\hbar c\\) in MeV fm?', back: '\\(197.3\\)' });
+    const cloze = await f.draft(HBAR);
+    const last = await f.draft({ front: 'What is the electron rest energy in MeV?', back: '\\(0.511\\)' });
+    await f.service.command('approve', { ids: [first, cloze, last] });
+    // The Cloze type passes the batch check, then loses a field in Anki after the first note.
+    const push = f.notes.push.bind(f.notes);
+    f.notes.push = (...added) => { const length = push(...added); f.models.get(CLOZE_MODEL_NAME)!.fields.pop(); return length; };
+    await assert.rejects(f.send([first, cloze, last]), /The batch of 3 cards stopped: 1 sent, 2 not sent\.$/);
+    assert.equal(f.notes.length, 1);
+    assert.deepEqual(f.store.snapshot().cards.map(c => c.status), ['sent', 'approved', 'approved']);
+  } finally { await f.close(); }
+});
+
 test('FI-8: a cloze card whose LH_ID finds a basic note reports a conflict and stays unsent (S22)', async () => {
   const f = await fixture();
   try {

@@ -398,56 +398,83 @@ export class DeliveryService {
         const skipped = ids.filter(id => !found.includes(id) && !cards.some(c => c.id === id));
         const added: string[] = [], failed: string[] = [], tags = new Set<string>();
         let deckReady = false;
-        for (const selected of cards) {
-          this.active();
-          const card = this.card(selected.id);
-          // A retry always looks up its durable UUID before any new addNote.
-          const existing = await this.find(client, card, destination);
-          if (existing.length) {
-            if (await this.formatConflict(client, card, existing)) { failed.push(card.id); continue; }
-            await this.recordFound(card.id, existing, destination); found.push(card.id); continue;
+        try {
+          // Settle cards already in Anki first; they need no note type.
+          const toAdd: Card[] = [];
+          for (const selected of cards) {
+            this.active();
+            const card = this.card(selected.id);
+            const existing = await this.find(client, card, destination);
+            if (!existing.length) toAdd.push(card);
+            else if (await this.formatConflict(client, card, existing)) failed.push(card.id);
+            else { await this.recordFound(card.id, existing, destination); found.push(card.id); }
           }
-          await this.destination(client);
-          // Model fields may have been edited in Anki while this batch was running.
-          const spec = noteTypeFor(card);
-          await ensureNoteType(client, spec);
-          if (!deckReady) {
+          // Check every note type the rest need before the first note, so a broken type stops the
+          // batch before anything is sent. Each note is still checked again before its addNote.
+          for (const spec of new Map(toAdd.map(c => { const spec = noteTypeFor(c); return [spec.name, spec] as const; })).values()) {
             await this.destination(client);
-            await client.call('createDeck', { deck });
-            await this.save(s => { s.settings.lastDeck = deck; });
-            deckReady = true;
+            await ensureNoteType(client, spec);
           }
-          const noteTags = [...new Set([...chosenTags, ...(settings.systemTags === false ? [] : systemTags(card.kind, card.format))])];
-          const fields = noteFields(card);
-          await this.patchCard(card.id, { status: 'sending', deck, destination, lastError: undefined, deliveryAbsent: undefined });
-          let result: unknown;
-          try {
-            await this.destination(client);
-            result = await client.call('addNote', { note: { deckName: deck, modelName: spec.name, fields,
-              tags: noteTags,
-              options: { allowDuplicate: false, duplicateScope: 'deck', duplicateScopeOptions: { deckName: deck, checkChildren: false, checkAllModels: false } } } });
-          } catch (error) {
-            // API rejections are definite, but still look up the UUID before failing.
-            if (error instanceof AnkiError && error.kind === 'api') {
-              const existing = await this.find(client, this.card(card.id), destination);
-              if (existing.length && await this.formatConflict(client, this.card(card.id), existing)) failed.push(card.id);
-              else if (existing.length) { await this.recordFound(card.id, existing, destination); found.push(card.id); }
-              else { await this.patchCard(card.id, { status: 'failed', lastError: this.message(error), deliveryAbsent: true }); failed.push(card.id); }
-              continue;
+          for (const selected of toAdd) {
+            this.active();
+            const card = this.card(selected.id);
+            // A retry always looks up its durable UUID before any new addNote.
+            const existing = await this.find(client, card, destination);
+            if (existing.length) {
+              if (await this.formatConflict(client, card, existing)) { failed.push(card.id); continue; }
+              await this.recordFound(card.id, existing, destination); found.push(card.id); continue;
             }
-            await this.patchCard(card.id, { lastError: `Send unconfirmed: ${this.message(error)}. Use Check unconfirmed sends before retrying.` });
-            this.recoveryError = this.message(error);
-            throw error;
+            await this.destination(client);
+            // Model fields may have been edited in Anki while this batch was running.
+            const spec = noteTypeFor(card);
+            await ensureNoteType(client, spec);
+            if (!deckReady) {
+              await this.destination(client);
+              await client.call('createDeck', { deck });
+              await this.save(s => { s.settings.lastDeck = deck; });
+              deckReady = true;
+            }
+            const noteTags = [...new Set([...chosenTags, ...(settings.systemTags === false ? [] : systemTags(card.kind, card.format))])];
+            const fields = noteFields(card);
+            await this.patchCard(card.id, { status: 'sending', deck, destination, lastError: undefined, deliveryAbsent: undefined });
+            let result: unknown;
+            try {
+              await this.destination(client);
+              result = await client.call('addNote', { note: { deckName: deck, modelName: spec.name, fields,
+                tags: noteTags,
+                options: { allowDuplicate: false, duplicateScope: 'deck', duplicateScopeOptions: { deckName: deck, checkChildren: false, checkAllModels: false } } } });
+            } catch (error) {
+              // API rejections are definite, but still look up the UUID before failing.
+              if (error instanceof AnkiError && error.kind === 'api') {
+                const existing = await this.find(client, this.card(card.id), destination);
+                if (existing.length && await this.formatConflict(client, this.card(card.id), existing)) failed.push(card.id);
+                else if (existing.length) { await this.recordFound(card.id, existing, destination); found.push(card.id); }
+                else { await this.patchCard(card.id, { status: 'failed', lastError: this.message(error), deliveryAbsent: true }); failed.push(card.id); }
+                continue;
+              }
+              await this.patchCard(card.id, { lastError: `Send unconfirmed: ${this.message(error)}. Use Check unconfirmed sends before retrying.` });
+              this.recoveryError = this.message(error);
+              throw error;
+            }
+            if (!Number.isSafeInteger(result) || (result as number) <= 0) {
+              await this.patchCard(card.id, { lastError: 'Invalid AnkiConnect result. Use Check unconfirmed sends before retrying.' });
+              throw new Error('Unconfirmed send. Use Check unconfirmed sends before retrying.');
+            }
+            // Profile changes during a call leave the UUID unresolved rather than asserting a destination.
+            await this.destination(client);
+            await this.patchCard(card.id, { status: 'sent', noteId: result as number, presence: 'present' });
+            added.push(card.id);
+            for (const tag of noteTags) tags.add(tag);
           }
-          if (!Number.isSafeInteger(result) || (result as number) <= 0) {
-            await this.patchCard(card.id, { lastError: 'Invalid AnkiConnect result. Use Check unconfirmed sends before retrying.' });
-            throw new Error('Unconfirmed send. Use Check unconfirmed sends before retrying.');
-          }
-          // Profile changes during a call leave the UUID unresolved rather than asserting a destination.
-          await this.destination(client);
-          await this.patchCard(card.id, { status: 'sent', noteId: result as number, presence: 'present' });
-          added.push(card.id);
-          for (const tag of noteTags) tags.add(tag);
+        } catch (error) {
+          if (cards.length < 2) throw error;
+          // Say how far a stopped batch got. Each card already records its own outcome.
+          const settled = new Set([...added, ...found, ...failed]);
+          const unconfirmed = cards.filter(c => !settled.has(c.id) && this.card(c.id).status === 'sending').length;
+          const already = cards.filter(c => found.includes(c.id)).length;
+          const counts = [`${added.length} sent`, ...(already ? [`${already} already in Anki`] : []), ...(failed.length ? [`${failed.length} failed`] : []),
+            ...(unconfirmed ? [`${unconfirmed} unconfirmed`] : []), `${cards.filter(c => !settled.has(c.id)).length - unconfirmed} not sent`];
+          throw new Error(`${this.message(error).replace(/[.\s]*$/, '.')} The batch of ${cards.length} cards stopped: ${counts.join(', ')}.${unconfirmed ? ' Use Check unconfirmed sends before retrying.' : ''}`);
         }
         return { ...this.snapshot(), delivery: { added, found, skipped, failed, deck: added.length ? deck : null, tags: [...tags] } } satisfies SendResult;
       } else if (name === 'reconcile') {

@@ -292,7 +292,7 @@ test('a profile change during addNote leaves sending and stops subsequent cards'
   const f = await fixture();
   try {
     await f.pair(); const a = await f.draft(), b = await f.draft('Another front'); await f.approve([a, b]); f.switchAfterAdd();
-    await assert.rejects(f.send([a, b]), /Anki has a different profile open\. Open "Throwaway"/);
+    await assert.rejects(f.send([a, b]), /Anki has a different profile open\. Open "Throwaway".* The batch of 2 cards stopped: 0 sent, 1 unconfirmed, 1 not sent\. Use Check unconfirmed sends before retrying\.$/);
     assert.equal(f.notes.length, 1); assert.deepEqual(f.snap().cards.map(c => c.status), ['sending', 'approved']);
     f.setProfile('Throwaway'); await f.service.command('reconcile'); assert.equal(f.snap().cards[0].status, 'sent');
   } finally { await f.close(); }
