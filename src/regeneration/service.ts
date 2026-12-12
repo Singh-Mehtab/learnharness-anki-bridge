@@ -9,7 +9,8 @@ import type { WriterInput } from '../writer/types.ts';
 import { indexEarlierRepeats, possibleEarlierRepeat } from '../generation/earlier-repeats.ts';
 import { currentRepeat, repeatReference } from '../generation/repeat-reference.ts';
 import { assertDistinctReplacement, prepareRegeneration } from './request.ts';
-import { canRegenerate, regenerationRevision, REWRITE_INSTRUCTION_LIMIT, type Regeneration, type Replacement } from './types.ts';
+import { canRegenerate, confirmedSettings, regenerationRevision, REWRITE_INSTRUCTION_LIMIT, type Regeneration, type Replacement } from './types.ts';
+import type { GenerationSettings } from '../generation/types.ts';
 
 export const REGENERATION_OPERATIONS = ['preflightRegeneration', 'regenerateCard', 'acceptRegeneration', 'keepOriginalCard', 'retryRegenerationResult', 'preflightRewriteAnyway', 'rewriteAnyway'] as const;
 export const REWRITE_INPUT_GROWTH_FACTOR = 1.25;
@@ -23,9 +24,10 @@ export interface RegenerationPreflight {
   outputTokens: number;
   estimatedCost: number | null;
 }
+/** settings are frozen into the job; seenSettings detects a settings change before the learner confirms. */
 type StoredPreflight =
-  | { kind: 'regenerate'; cardId: string; revision: string; instruction: string; spec: PluginModelSpec; settings: string; inputTokens: number }
-  | { kind: 'rewriteAnyway'; cardId: string; requestId: string; revision: string; spec: PluginModelSpec; settings: string; inputTokens: number };
+  | { kind: 'regenerate'; cardId: string; revision: string; instruction: string; spec: PluginModelSpec; settings: GenerationSettings; seenSettings: string; inputTokens: number }
+  | { kind: 'rewriteAnyway'; cardId: string; requestId: string; revision: string; spec: PluginModelSpec; settings: GenerationSettings; seenSettings: string; inputTokens: number };
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 const activeRequest = (r: Regeneration) => r.status === 'queued' || r.status === 'running';
 const binding = (id: string, { input, prompt }: PluginWorkerStartOptions) =>
@@ -116,7 +118,7 @@ export class RegenerationService {
         this.active();
         const state = this.store.snapshot(), card = state.cards.find(c => c.id === value.id);
         if (!card) throw new Error('Card not found.');
-        const settings = JSON.stringify(state.generationSettings);
+        const seenSettings = JSON.stringify(state.generationSettings);
         const preflightId = randomUUID();
         if (name === 'preflightRegeneration') {
           if (state.regenerations?.some(r => r.cardId === card.id)) throw new Error('This card already has a rewrite request.');
@@ -124,12 +126,13 @@ export class RegenerationService {
           const revision = regenerationRevision(card);
           if (value.revision !== revision) throw new Error('This card changed. Refresh Review and start a new rewrite.');
           const instruction = this.parseInstruction(value.instruction);
+          const settings = confirmedSettings(state.generationSettings);
           const { model, spec, inputTokens, outputAllowance } = prepareRegeneration(
-            state, card, { cardId: card.id, requestId: preflightId, revision, instruction, status: 'queued' }, catalog,
+            state, card, { cardId: card.id, requestId: preflightId, revision, instruction, status: 'queued', settings }, catalog,
           );
           return this.storePreflight(
             preflightId,
-            { kind: 'regenerate', cardId: card.id, revision, instruction, spec, settings, inputTokens },
+            { kind: 'regenerate', cardId: card.id, revision, instruction, spec, settings, seenSettings, inputTokens },
             model, outputAllowance, !state.generationSettings.model,
           );
         }
@@ -138,15 +141,17 @@ export class RegenerationService {
         if (current.status !== 'repeatSkipped' || !canRegenerate(card) || regenerationRevision(card) !== current.revision) {
           throw new Error('This rewrite cannot be retried. Refresh Review.');
         }
+        // Write anyway repeats the skipped job, so it keeps that job's model and writer settings.
+        const settings = current.settings ?? confirmedSettings(state.generationSettings);
         const { model, spec, inputTokens, outputAllowance } = prepareRegeneration(
           state, card,
           { cardId: card.id, requestId: preflightId, revision: current.revision, instruction: current.instruction, status: 'queued', writeAnyway: true,
-            ...(current.modelSpec ? { modelSpec: current.modelSpec } : {}) },
+            ...(current.modelSpec ? { modelSpec: current.modelSpec } : {}), settings },
           catalog,
         );
         return this.storePreflight(
           preflightId,
-          { kind: 'rewriteAnyway', cardId: card.id, requestId: current.requestId, revision: current.revision, spec, settings, inputTokens },
+          { kind: 'rewriteAnyway', cardId: card.id, requestId: current.requestId, revision: current.revision, spec, settings, seenSettings, inputTokens },
           model, outputAllowance, !current.modelSpec && !state.generationSettings.model,
         );
       });
@@ -165,10 +170,11 @@ export class RegenerationService {
         const revision = regenerationRevision(card);
         const instruction = this.parseInstruction(value.instruction);
         if (preflight.cardId !== card.id || preflight.revision !== revision || preflight.revision !== value.revision
-          || preflight.instruction !== instruction || preflight.settings !== JSON.stringify(state.generationSettings)) {
+          || preflight.instruction !== instruction || preflight.seenSettings !== JSON.stringify(state.generationSettings)) {
           throw new Error('The rewrite estimate is out of date. Queue the rewrite again.');
         }
-        const request: Regeneration = { cardId: card.id, requestId: randomUUID(), revision, instruction, status: 'queued', modelSpec: { ...preflight.spec }, confirmedInputTokens: preflight.inputTokens };
+        const request: Regeneration = { cardId: card.id, requestId: randomUUID(), revision, instruction, status: 'queued', modelSpec: { ...preflight.spec },
+          settings: preflight.settings, confirmedInputTokens: preflight.inputTokens };
         try { await this.delivery.save(s => { (s.regenerations ??= []).push(request); }); }
         finally { if (this.find(request.requestId)) { this.preflights.delete(preflightId!); this.kick(); } }
       } else {
@@ -179,11 +185,11 @@ export class RegenerationService {
           const preflight = preflightId ? this.preflights.get(preflightId) : undefined;
           if (!preflight || preflight.kind !== 'rewriteAnyway') throw new Error('Confirm the rewrite again.');
           if (preflight.cardId !== card.id || preflight.requestId !== current.requestId || preflight.revision !== current.revision
-            || preflight.settings !== JSON.stringify(state.generationSettings)) {
+            || preflight.seenSettings !== JSON.stringify(state.generationSettings)) {
             throw new Error('The rewrite estimate is out of date. Queue the rewrite again.');
           }
           const retry: Regeneration = { cardId: card.id, requestId: randomUUID(), revision: current.revision, instruction: current.instruction, status: 'queued', writeAnyway: true,
-            modelSpec: { ...preflight.spec }, confirmedInputTokens: preflight.inputTokens };
+            modelSpec: { ...preflight.spec }, settings: preflight.settings, confirmedInputTokens: preflight.inputTokens };
           try { await this.delivery.save(s => { s.regenerations = [...s.regenerations!.filter(r => r.requestId !== current.requestId), retry]; }); }
           finally { if (this.find(retry.requestId)) { this.preflights.delete(preflightId!); this.kick(); } }
         } else if (name === 'retryRegenerationResult') {

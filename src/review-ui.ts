@@ -885,7 +885,9 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
     const facts = el("dl", undefined, "ab-facts");
     const cost = p.estimatedCost === null ? "No cost estimate available." : `About $${p.estimatedCost.toFixed(4)}, first attempt`;
     facts.append(el("dt", "Model"), el("dd", formatPreflightModel(p)), el("dt", "Cost"), el("dd", cost));
-    body.append(facts, el("p", "The original card stays unchanged until you accept a replacement.", "ab-muted"));
+    const keeps = title === "Write anyway" ? "It uses the same model, card types, Cloze setting and Writer notes as the skipped rewrite."
+      : "The rewrite keeps this model and your current card types, Cloze setting and Writer notes, even if you change them while it waits.";
+    body.append(facts, el("p", `${keeps} The original card stays unchanged until you accept a replacement.`, "ab-muted"));
     return confirmDialog(ctx, signal, { title, confirm: title, body });
   }
   async function writeAnyway(ref: EarlierRepeatSkipRef): Promise<string> {

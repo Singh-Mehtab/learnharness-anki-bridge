@@ -25,7 +25,8 @@ export function assertDistinctReplacement(state: State, card: Card, replacement:
 }
 
 export function prepareRegeneration(state: State, card: Card, request: Regeneration, catalog: Catalog) {
-  const { generationSettings: settings } = state;
+  // A queued job and its Write anyway use the settings the learner confirmed with the estimate.
+  const settings = request.settings ?? state.generationSettings;
   const { model, spec } = request.modelSpec ? resolveConfirmedModel(catalog, request.modelSpec) : resolveWriterModel(catalog, settings);
   const mode = activeCloze(settings);
   const source = card.sourceSnapshot?.nodeId === card.nodeId && card.sourceSnapshot.statementHash === card.statementHash

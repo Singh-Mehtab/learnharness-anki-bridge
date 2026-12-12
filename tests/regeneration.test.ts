@@ -567,6 +567,40 @@ test('rewriteAnyway preserves the confirmed modelSpec across slot changes', asyn
   });
 });
 
+test('a queued rewrite and its Write anyway keep the confirmed Writer notes, card types and Cloze mode after settings change', async () => {
+  const a = makeCard(), b = makeCard({ front: 'Second question?', back: 'Second answer.' });
+  const covering = makeCard({ nodeId: 'n_other', sourceSnapshot: undefined, ...replacement, back: 'Assumption A.' });
+  await withBackend([a, b, covering], async (host, c) => {
+    host.catalog.models.push({ ...host.catalog.models[0], provider: 'local' });
+    host.catalog.providers.push({ id: 'local', keyPresent: true });
+    await c.call('generationSettings', { enabledKinds: ['fact', 'equation', 'why'], cloze: 'prefer', writerNotes: 'CONFIRMED_NOTES' });
+    const first = byId(await queue(c.call, a), a.id).regeneration!;
+    await until(() => !!workerFor(host, first.requestId));
+    const second = byId(await queue(c.call, b), b.id).regeneration!;
+    assert.equal((await waitForJob(c, b.id, 'queued')).requestId, second.requestId);
+
+    // While the second job waits, switch provider and every writer setting the prompt uses.
+    await c.call('generationSettings', { model: { provider: 'local', id: 'writer' }, enabledKinds: ['fact'], cloze: 'off', writerNotes: 'LATER_MARKER' });
+    host.workers.succeed(workerFor(host, first.requestId).id, result());
+    await until(() => !!workerFor(host, second.requestId));
+    const confirmed = (w: ReturnType<typeof workerFor>) => {
+      const input = w.input as WriterInput;
+      assert.deepEqual(w.model, { provider: 'scratch', id: 'writer' });
+      assert.equal(w.definitionId, 'manual-card-writer-cloze');
+      assert.deepEqual([input.enabledKinds, input.cloze, input.writerNotes], [['fact', 'equation', 'why'], 'prefer', 'CONFIRMED_NOTES']);
+      assert.ok(w.prompt.includes('CONFIRMED_NOTES') && !w.prompt.includes('LATER_MARKER'));
+    };
+    confirmed(workerFor(host, second.requestId));
+
+    host.workers.succeed(workerFor(host, second.requestId).id, { targets: [{ nodeId: 'n_a', cards: [], skipReason: 'Already covered.', earlierRepeatOf: covering.id }] });
+    const skipped = await waitForJob(c, b.id, 'repeatSkipped');
+    const retry = byId(await queueRewriteAnyway(c.call, b, skipped.requestId), b.id).regeneration!;
+    await until(() => !!workerFor(host, retry.requestId));
+    confirmed(workerFor(host, retry.requestId));
+    assert.equal((workerFor(host, retry.requestId).input as WriterInput).writeAnyway, true);
+  });
+});
+
 test('preflightRewriteAnyway returns model/cost without starting a worker and rejects extra keys or unavailable confirmed models', async () => {
   const original = makeCard();
   const covering = makeCard({ nodeId: 'n_other', sourceSnapshot: undefined, ...replacement, back: 'Assumption A.' });
@@ -941,5 +975,18 @@ test('validateRegenerations accepts absent or valid confirmedInputTokens and rej
   assert.doesNotThrow(() => validateRegenerations([{ ...base, confirmedInputTokens: 2500 }], ids));
   for (const confirmedInputTokens of [0, -1, -50, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1, '100', null, true, {}]) {
     assert.throws(() => validateRegenerations([{ ...base, confirmedInputTokens }], ids), /Invalid card regeneration state/);
+  }
+});
+
+test('validateRegenerations accepts absent or valid confirmed writer settings and rejects malformed ones', () => {
+  const card = makeCard(), ids = new Set([card.id]);
+  const base = { cardId: card.id, requestId: 'req-1', revision: regenerationRevision(card), instruction: '', status: 'queued' };
+  const settings = { cardsPerNode: 2, model: null, enabledKinds: ['fact'], cloze: 'auto', writerNotes: 'Short answers.' };
+  assert.doesNotThrow(() => validateRegenerations([{ ...base, settings }], ids));
+  const { writerNotes: _notes, ...withoutNotes } = settings;
+  assert.doesNotThrow(() => validateRegenerations([{ ...base, settings: withoutNotes }], ids));
+  const { cloze: _cloze, ...unresolvedCloze } = settings;
+  for (const bad of [null, 'auto', unresolvedCloze, { ...settings, cloze: 'always' }, { ...settings, enabledKinds: ['compose'] }, { ...settings, writerNotes: ' padded ' }]) {
+    assert.throws(() => validateRegenerations([{ ...base, settings: bad }], ids), /Invalid card regeneration state/);
   }
 });
