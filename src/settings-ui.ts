@@ -1,9 +1,9 @@
-// Settings page: connection, destination profile, tags, extra card types and note type upkeep.
+// Settings page: connection, destination profile, tags, extra card types, cloze cards, writer notes and note type upkeep.
 // Card review lives on the main page; nothing here sends cards.
 import type { PluginFrontendContext } from "../sdk/index.d.ts";
 import { exampleCard, KIND_HELP, KIND_NAMES } from "./kinds-ui.ts";
-import { button, confirmDialog, el, field, input, plural, RenderScope, status } from "./ui.ts";
-import { SETTINGS_KINDS } from "./writer/types.ts";
+import { button, confirmDialog, el, field, input, plural, RenderScope, status, textarea } from "./ui.ts";
+import { SETTINGS_KINDS, WRITER_NOTES_LIMIT } from "./writer/types.ts";
 import type { CoreCardKind } from "./writer/types.ts";
 import type { ButtonHandle } from "./ui.ts";
 
@@ -32,10 +32,19 @@ export function connectionText(url: string, result: Connection | Error): { text:
   return { tone: "success", text: `Connected. Profile ${result.profile}, ${plural(result.decks.length, "deck")}.` };
 }
 
-interface SettingsSnapshot { settings: Settings; destination: Destination | null; generationSettings?: { enabledKinds: CoreCardKind[] } }
-
+interface SettingsSnapshot { settings: Settings; destination: Destination | null; generationSettings?: { enabledKinds: CoreCardKind[]; writerNotes?: string } }
+export const WRITER_NOTES_EXAMPLE = "Make prefix facts such as femto- = 10^-15 cloze cards.\nOn units cards, name the unit system, e.g. \"In natural units with energy in eV\".";
 export function mountSettings(ctx: PluginFrontendContext, container: HTMLElement, signal: AbortSignal, peers: Peers): () => void {
   const root = el("div", undefined, "anki-bridge ab-settings");
+  // The host owns the heading. Keep the version in the panel on hosts with different markup.
+  const heading = container.closest('[data-testid="section-plugin-anki-bridge"]')?.querySelector(":scope > h2");
+  const version = heading
+    ? el("span", ` v${ctx.manifest.version}`, "ab-settings-title-version")
+    : el("span", `Version ${ctx.manifest.version}`, "ab-muted");
+  (heading ?? root).append(version);
+  const removeVersion = () => version.remove();
+  if (signal.aborted) removeVersion();
+  else signal.addEventListener("abort", removeVersion, { once: true });
   container.append(root);
   let state: SettingsSnapshot | undefined;
   let disposed = false, busy = false, tagsQueued = false, loads = 0;
@@ -101,15 +110,42 @@ export function mountSettings(ctx: PluginFrontendContext, container: HTMLElement
   }
   kinds.append(kindStatus);
 
+  // Writer notes (#54)
+  const notesPanel = el("section", undefined, "ab-panel");
+  const notes = textarea("", 5);
+  notes.maxLength = WRITER_NOTES_LIMIT;
+  notes.placeholder = WRITER_NOTES_EXAMPLE;
+  notes.setAttribute("aria-label", "Writer notes");
+  const notesCount = el("p", undefined, "ab-muted");
+  const notesActions = el("div", undefined, "ab-actions");
+  const notesStatus = status();
+  notesPanel.append(el("h3", "Writer notes", "ab-panel-title"),
+    el("p", "Your own preferences for how cards are written. The writer reads them with every request, after its built-in rules. They can't override the built-in rules or turn off the card checks, but they can ask for things the writer skips by default, such as exact constant values.", "ab-muted ab-panel-intro"),
+    notes, notesCount, notesActions, notesStatus);
+  const savedNotes = () => state?.generationSettings?.writerNotes ?? "";
+  const notesDirty = () => notes.value.trim() !== savedNotes();
+  let notesSave: ButtonHandle | undefined, notesClear: ButtonHandle | undefined;
+  function syncNotes(): void {
+    notesPanel.hidden = !state?.generationSettings;
+    notesCount.textContent = `${notes.value.length.toLocaleString("en-GB")} / ${WRITER_NOTES_LIMIT.toLocaleString("en-GB")} characters`;
+    notesSave?.update({ disabled: busy || !notesDirty() });
+    notesClear?.update({ disabled: busy || (!savedNotes() && !notes.value) });
+  }
+  notes.oninput = () => syncNotes();
+
   // Note type upkeep
   const noteType = el("section", undefined, "ab-panel ab-panel-quiet");
   const noteActions = el("div", undefined, "ab-actions");
   const noteStatus = status();
+  const noteChoice = el("select", undefined, "ab-input ab-select");
+  noteChoice.setAttribute("aria-label", "Note type to repair");
+  for (const [value, label] of [["basic", "LearnHarness Basic"], ["cloze", "LearnHarness Cloze"]]) { const o = el("option", label); o.value = value!; noteChoice.append(o); }
+  const chosenNoteType = () => noteChoice.value === "cloze" ? "LearnHarness Cloze" : "LearnHarness Basic";
   noteType.append(el("h3", "Note type", "ab-panel-title"),
-    el("p", "Use only if Anki Bridge reports a problem with the LearnHarness Basic note type.", "ab-muted ab-panel-intro"),
-    noteActions, noteStatus);
+    el("p", "Use only if Anki Bridge reports a problem with the LearnHarness Basic or LearnHarness Cloze note type.", "ab-muted ab-panel-intro"),
+    field("Note type", noteChoice), noteActions, noteStatus);
 
-  root.append(connection, destination, tags, kinds, noteType);
+  root.append(connection, destination, tags, kinds, notesPanel, noteType);
 
   let saveButton: ButtonHandle, testButton: ButtonHandle, pairButton: ButtonHandle, removeKey: ButtonHandle | undefined;
   let savedUrl = "";
@@ -119,6 +155,7 @@ export function mountSettings(ctx: PluginFrontendContext, container: HTMLElement
     testButton?.update({ disabled: busy });
     pairButton?.update({ disabled: busy });
     removeKey?.update({ disabled: busy });
+    syncNotes();
   }
   let keyCleared = false;
   function urlAdvice(): void {
@@ -203,21 +240,51 @@ export function mountSettings(ctx: PluginFrontendContext, container: HTMLElement
     return `Sending to profile ${profile}.`;
   }, "Checking Anki…") });
 
+  /** Clearing always asks first, from Clear or from saving an empty box. */
+  async function clearNotes(): Promise<string> {
+    if (!savedNotes()) {
+      // Nothing saved, so only the draft goes; still ask, as it can be long.
+      if (notes.value && !await confirmDialog(ctx, signal, { title: "Discard these notes?", confirm: "Discard", destructive: true,
+        body: "These writer notes haven't been saved. Nothing changes for the writer." })) return "";
+      if (alive()) notes.value = "";
+      return "";
+    }
+    const ok = await confirmDialog(ctx, signal, { title: "Clear writer notes?", confirm: "Clear notes", destructive: true,
+      body: "The writer goes back to its built-in rules only. Cards you already have don't change." });
+    if (!ok || !alive()) return "";
+    // The dialog closes before the save returns, so nothing typed now can be lost.
+    notes.readOnly = true;
+    try { await apply("generationSettings", { writerNotes: "" }); }
+    finally { notes.readOnly = false; }
+    notes.value = "";
+    return "Writer notes cleared.";
+  }
+  notesSave = button(ctx, notesActions, signal, { label: "Save notes", variant: "default", disabled: true, onClick: () => act(notesStatus, async () => {
+    if (!notes.value.trim()) return clearNotes();
+    // The save sends this text, so it can't change underneath it.
+    notes.readOnly = true;
+    try { await apply("generationSettings", { writerNotes: notes.value }); }
+    finally { notes.readOnly = false; }
+    notes.value = savedNotes();
+    return "Writer notes saved.";
+  }, "Saving…") });
+  notesClear = button(ctx, notesActions, signal, { label: "Clear", disabled: true, onClick: () => act(notesStatus, clearNotes) });
+
   const shown = () => state?.destination ?? undefined;
   button(ctx, noteActions, signal, { label: "Add missing fields", onClick: () => act(noteStatus, async () => {
-    const target = shown();
+    const target = shown(), noteType = noteChoice.value, name = chosenNoteType();
     const ok = await confirmDialog(ctx, signal, { title: "Add missing fields", confirm: "Add fields",
-      body: `Add missing fields to LearnHarness Basic in ${target ? `profile ${target.profile}` : "the paired profile"}.` });
+      body: `Add missing fields to ${name} in ${target ? `profile ${target.profile}` : "the paired profile"}.` });
     if (!ok || !alive()) return "";
-    await ctx.call("repairFields", { expectedDestination: target });
+    await ctx.call("repairFields", { noteType, expectedDestination: target });
     return "Fields checked.";
   }) });
   button(ctx, noteActions, signal, { label: "Reset styling and templates", onClick: () => act(noteStatus, async () => {
-    const target = shown();
+    const target = shown(), noteType = noteChoice.value, name = chosenNoteType();
     const ok = await confirmDialog(ctx, signal, { title: "Reset styling and templates", confirm: "Reset", destructive: true,
-      body: `Replace LearnHarness Basic styling and templates in ${target ? `profile ${target.profile}` : "the paired profile"}. Your edits to them in Anki are lost.` });
+      body: `Replace ${name} styling and templates in ${target ? `profile ${target.profile}` : "the paired profile"}. Your edits to them in Anki are lost.` });
     if (!ok || !alive()) return "";
-    await ctx.call("updateStyling", { confirmed: true, expectedDestination: target });
+    await ctx.call("updateStyling", { noteType, confirmed: true, expectedDestination: target });
     return "Styling and templates reset.";
   }) });
 
@@ -235,6 +302,8 @@ export function mountSettings(ctx: PluginFrontendContext, container: HTMLElement
 
   function render(next: SettingsSnapshot): void {
     const urlTouched = state !== undefined && endpoint(url.value) !== endpoint(state.settings.url);
+    // Leave unsaved note edits alone; a refresh only replaces text that matched the saved notes.
+    const notesTouched = state !== undefined && notesDirty();
     state = next;
     savedUrl = next.settings.url;
     if (!urlTouched) {
@@ -269,6 +338,7 @@ export function mountSettings(ctx: PluginFrontendContext, container: HTMLElement
       destinationText.append("No profile chosen. Open one in Anki, then choose it here.");
     }
     pairButton.update({ label: d ? "Switch to the open profile" : "Use the open profile" });
+    if (!notesTouched) notes.value = next.generationSettings?.writerNotes ?? "";
     syncKinds(); urlAdvice(); syncButtons();
   }
   async function load(): Promise<void> {
@@ -286,5 +356,8 @@ export function mountSettings(ctx: PluginFrontendContext, container: HTMLElement
   peers.add(refreshFromPeer);
   const unsubscribe = ctx.onResync(refreshFromPeer);
   void load();
-  return () => { disposed = true; peers.delete(refreshFromPeer); unsubscribe(); keyScope.dispose(); root.remove(); };
+  return () => {
+    disposed = true; peers.delete(refreshFromPeer); unsubscribe(); keyScope.dispose();
+    signal.removeEventListener("abort", removeVersion); removeVersion(); root.remove();
+  };
 }

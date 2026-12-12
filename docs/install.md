@@ -1,6 +1,6 @@
 # Install Anki Bridge
 
-Download `anki-bridge-v0.9.0.zip` from the [latest release](https://github.com/Singh-Mehtab/learnharness-anki-bridge/releases/latest). Use that install archive, not GitHub's automatically generated source zip. You can also build it using the steps below. The archive contains built plugin code. You don't need Node.js or npm to install it.
+Download the `anki-bridge-v*.zip` install archive from the [latest release](https://github.com/Singh-Mehtab/learnharness-anki-bridge/releases/latest). Use that install archive, not GitHub's automatically generated source zip. You can also build it using the steps below. The archive contains built plugin code. You don't need Node.js or npm to install it.
 
 ## Requirements
 
@@ -14,7 +14,7 @@ LearnHarness community plugins run local code with your app's permissions. Only 
 
 1. In LearnHarness, open **Settings → Community plugins** and select and copy the plugins directory path. Paste it into Explorer's address bar or Finder's **Go to Folder**. Quit LearnHarness completely. On Mac, use **Quit** or ⌘Q; closing its window is not enough.
 2. If the plugins directory already contains `anki-bridge`, stop and follow the upgrade steps instead. Otherwise, extract the zip outside the plugins directory. Windows **Extract All** may create a version-named outer folder: open it and move the inner `anki-bridge` folder into the plugins directory.
-3. Check that the manifest is directly at `<plugins directory>/anki-bridge/dist/manifest.json`, not `<plugins directory>/anki-bridge-v0.9.0/anki-bridge/dist/manifest.json`. Renaming the outer folder does not remove the extra level.
+3. Check that the manifest is directly at `<plugins directory>/anki-bridge/dist/manifest.json`, not `<plugins directory>/anki-bridge-v<version>/anki-bridge/dist/manifest.json`. Renaming the outer folder does not remove the extra level.
 4. Restart LearnHarness. Anki Bridge should appear in **Community plugins** and starts disabled. Enable it there, then open Anki Bridge from the sidebar. LearnHarness's built-in Flashcards plugin is independent and can stay enabled.
 
 ## Upgrade without losing data
@@ -25,22 +25,24 @@ LearnHarness community plugins run local code with your app's permissions. Only 
 
 If there is no `dist/` or you find `dist/data/`, stop before moving anything.
 
-Version 0.8.1 upgrades state to schema 7 so it can record an existing Anki note without claiming to know its deck. It saves the original `state.json` in `data/state.v6.bak` when upgrading from 0.8.0, or `data/state.v5.bak` when upgrading directly from 0.7.2. If a backup of the same name already exists with different contents, the upgrade stops without changing either file. Move that backup to a private location before trying again.
+Version 1.0.0 upgrades state to schema 9 for Cloze cards. It backs up the original `state.json` under `data/state.v<old schema>.bak`. For example, upgrading from 0.9.0 creates `state.v8.bak`. A direct upgrade creates only the backup for the schema you started with. If that backup already exists with different contents, the upgrade stops without changing either file. Move the existing backup to a private location before trying again.
+
+Version 1.0.0 also changes which model writes cards when the model picker in Write is blank. Earlier versions used LearnHarness's cheap model; 1.0.0 uses the strong model and its reasoning level. That usually costs more per card and uses more subscription quota. The Write and Regenerate dialogs name the model before anything runs. To keep the old behaviour, pick your cheap model in Write.
 
 When upgrading from 0.7.2, your drafts, flags, delivery records, card limit and model override carry over. Apply and Contrast move to Settings. Existing Compose cards stay readable, but Write no longer generates them.
 
-### Roll back to 0.8.0 or 0.7.2
+### Roll back to an earlier version
 
 1. Quit LearnHarness completely and save a private copy of your current `anki-bridge/data/` before restoring anything.
-2. Restore the old `dist/` and the `data/` backup taken before upgrading from that version. If you don't have the full backup, copy the matching migration backup over `data/state.json`: `state.v6.bak` for 0.8.0 or `state.v5.bak` for 0.7.2. A direct upgrade from 0.7.2 does not create a schema 6 backup. If there is no matching backup, keep your state intact and use a compatible build; do not edit the schema number.
-3. Restart LearnHarness and check the restored version and data before resuming work. Replacing `dist/` alone won't work: neither old version can read schema 7. Rolling back restores older drafts, settings and delivery history. It does not undo sends to Anki.
+2. Restore the old `dist/` and the `data/` backup taken before upgrading. If you don't have the full backup, copy the matching file over `data/state.json`: `state.v8.bak` for 0.8.3 through 0.9.0, `state.v7.bak` for 0.8.1 or 0.8.2, `state.v6.bak` for 0.8.0, or `state.v5.bak` for 0.7.2. If there is no matching backup, keep your state intact and use a compatible build. Do not edit the schema number.
+3. Restart LearnHarness and check the restored version and data before resuming. Replacing `dist/` alone won't work because earlier versions cannot read schema 9. Restoring a backup rolls back drafts, settings and delivery history. It does not undo sends to Anki.
 
 ## Connect and send a card
 
 1. Install [AnkiConnect](https://git.sr.ht/~foosoft/anki-connect) in Anki Desktop via **Tools → Add-ons → Get Add-ons**, using code `2055492159`. Restart Anki and open the intended profile. For a trial, use a throwaway profile and an isolated AnkiConnect endpoint. If switching from your normal profile, wait for any sends to finish first.
 2. In the Anki Bridge settings, save the actual AnkiConnect address and optional API key. The default is `http://127.0.0.1:8765`, but your AnkiConnect may use another port. Use loopback and a trusted local service. The key is stored in plain text in `anki-bridge/data/`. Never share that directory. A blank key input keeps the saved key only while the URL stays the same. Saving a different URL clears it, so enter the key again if the new endpoint needs one. Remove saved key removes it.
 3. Test the connection, then choose Use the open profile. Pairing is specific to the URL and profile, not the deck. Do not switch profiles during a send. AnkiConnect cannot make a profile check and a write atomic.
-4. Choose ideas from a session or the whole graph, or use **Flag for Anki** in a teaching session and then **Make cards**. A flag covers all ideas LearnHarness extracts from the latest teaching reply, not a single sentence. Leave the model picker blank to use the cheap model or pick one, then press Write cards, check the estimate and press Start writing only if you want it to generate. Review and approve the cards you want, then pick a deck, check the tags and send. The bridge doesn't update or delete existing Anki notes or change their scheduling.
+4. Choose ideas from a session or the whole graph, or use **Flag for Anki** in a teaching session and then **Make cards**. A flag covers all ideas LearnHarness extracts from the latest teaching reply, not a single sentence. Leave the model picker blank to use the strong model or pick one, then press Write cards, check the estimate and press Start writing only if you want it to generate. Review and approve the cards you want, then pick a deck, check the tags and send. The bridge doesn't update or delete existing Anki notes or change their scheduling.
 
 ## Troubleshooting
 
@@ -61,4 +63,4 @@ npm ci
 npm run package:plugin
 ```
 
-This rebuilds `dist/` and writes `anki-bridge-v0.9.0.zip` at the repo root. The archive contains only the manifest, bundled code, stylesheet and license notices. It excludes plugin data, credentials, bench results and agent files.
+This rebuilds `dist/` and writes an `anki-bridge-v*.zip` archive at the repo root, named for the version you built. The archive contains only the manifest, bundled code, stylesheet and license notices. It excludes plugin data, credentials, bench results and agent files.

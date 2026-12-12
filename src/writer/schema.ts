@@ -3,7 +3,9 @@
 
 import { CORE_KINDS, type CardKind } from "./types.ts";
 
-export function resultSchemaFor(kinds: readonly CardKind[] = CORE_KINDS) {
+/** cloze: the FI-8 cloze writer's schema, whose cards may carry a format.
+ *  Without it the schema is exactly the basic writer's. */
+export function resultSchemaFor(kinds: readonly CardKind[] = CORE_KINDS, options: { cloze?: boolean; earlierRepeats?: boolean } = {}) {
   return {
     type: "object",
     additionalProperties: false,
@@ -26,13 +28,17 @@ export function resultSchemaFor(kinds: readonly CardKind[] = CORE_KINDS) {
                 required: ["kind", "front", "back"],
                 properties: {
                   kind: { type: "string", enum: [...kinds] },
+                  ...(options.cloze ? { format: { type: "string", enum: ["basic", "cloze"], description: "Omit or basic for a question card; cloze for a statement whose front holds {{blank}}." } } : {}),
                   front: { type: "string", minLength: 1 },
                   back: { type: "string", minLength: 1 },
                   extra: { type: "string" },
+                  ...(options.earlierRepeats ? { possibleRepeatOf: { type: "string", minLength: 1, description: "ID of a card in this target's earlierRepeatCandidates, if this draft might repeat it." } } : {}),
                 },
               },
             },
+            flagMatches: { type: "array", items: { type: "string" }, description: "IDs of reply notes that a card on this target directly answers; omit if none." },
             skipReason: { type: "string", description: "Required when cards is empty: one sentence on why." },
+            ...(options.earlierRepeats ? { earlierRepeatOf: { type: "string", minLength: 1, description: "ID of a card in this target's earlierRepeatCandidates that covers the undrafted recall task; only with no cards and without writeAnyway." } } : {}),
           },
         },
       },

@@ -3,7 +3,7 @@ import type { PluginBackendContext } from '../../sdk/index.d.ts';
 import type { State, StateStore } from '../anki/state.ts';
 import type { DeliveryService } from '../anki/delivery.ts';
 import { isUnsentRecord, projectCoverage } from './flow.ts';
-import type { CoverageContext } from './flow.ts';
+import type { CoverageContext, PendingFlag } from './flow.ts';
 
 export const COVERAGE_OPERATIONS = ['coverageContext', 'dismissNode', 'restoreNode'] as const;
 export const statementHash = (statement: string): string => createHash('sha256').update(statement).digest('hex');
@@ -15,6 +15,8 @@ export function graphCoverage(graph: { propositions: readonly { id: string; name
 export class CoverageService {
   private closed = false;
   onChanged?: () => void;
+  /** Set by the backend from the session service, which owns flags. */
+  pendingFlags?: () => PendingFlag[];
   private readonly ctx: PluginBackendContext;
   private readonly store: StateStore;
   private readonly delivery: DeliveryService;
@@ -32,7 +34,7 @@ export class CoverageService {
     const value = input as Record<string, unknown>;
     const allowed = name === 'coverageContext' ? [] : ['nodeId', 'statementHash'];
     if (Object.keys(value).some(k => !allowed.includes(k))) throw new Error('Unsupported coverage input.');
-    if (name === 'coverageContext') return this.snapshot();
+    if (name === 'coverageContext') return { ...this.snapshot(), ...(this.pendingFlags && { flags: this.pendingFlags() }) };
     if (name !== 'dismissNode' && name !== 'restoreNode') throw new Error('Unknown coverage operation.');
     if (typeof value.nodeId !== 'string' || !value.nodeId || value.nodeId.length > 500 || value.nodeId.includes('\0') || typeof value.statementHash !== 'string' || !/^[a-f0-9]{64}$/.test(value.statementHash)) throw new Error('Choose a current source node.');
     return this.delivery.exclusive(async () => {

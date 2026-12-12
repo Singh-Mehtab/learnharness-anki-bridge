@@ -2,19 +2,21 @@
 // Runs only when the user presses the button. The result stays in memory; nothing is
 // written to state.json, Anki, the graph or a model.
 import { AnkiClient, AnkiError, normalizeUrl } from '../anki/client.ts';
-import { MODEL_NAME } from '../anki/note-type.ts';
+import { hasOwnedStyle, nativeTypeMatches, noteTypeFor, readNativeModels } from '../anki/note-type.ts';
 import { ReviewReader } from '../anki/review-reader.ts';
 import { sameDestination } from '../anki/destination.ts';
 import type { Card, Destination, StateStore } from '../anki/state.ts';
 import { buildTopics, REVIEW_RULES } from './signals.ts';
+import { PRACTICE_LIMIT } from './practice-start.ts';
 import type { CardInfo, GraphInfo, NoteReading, ReviewCheck, ReviewRow } from './signals.ts';
 
 export const REVIEW_OPERATIONS = ['checkReviews', 'lastReviewCheck', 'clearReviewCheck'] as const;
+export interface PracticeNodes { propositions: { id: string; name: string; statement: string }[]; missing: string[] }
 /** Unmeasured guesses. cardsInfo is the heaviest call on 26.10.11.0, which renders each card. */
 export const REVIEW_BATCH = { notes: 50, cards: 25, reviews: 50 } as const;
 
 interface GraphSource {
-  graph(): { propositions: readonly { id: string }[]; nodeSessions: Record<string, string[]>; sessions: Record<string, string> };
+  graph(): { propositions: readonly { id: string; name?: string; statement?: string }[]; nodeSessions: Record<string, string[]>; sessions: Record<string, string> };
   listSessions?(): readonly { id: string; createdAt: string }[];
 }
 const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -64,6 +66,29 @@ export class ReviewService {
     const { destination, settings } = this.store.snapshot();
     if (this.last && (!sameDestination(this.last.destination, destination) || settings.url !== this.last.destination.url)) this.last = undefined;
     return this.last ?? null;
+  }
+  /** Current graph text for flagged ideas the user ticked. Reads memory and the graph only, never Anki. */
+  practiceNodes(input: unknown): PracticeNodes {
+    this.active();
+    if (!record(input) || Object.keys(input).some(k => k !== 'nodeIds') || !Array.isArray(input.nodeIds) || !input.nodeIds.every(id => typeof id === 'string' && id)) {
+      throw new Error('Expected a list of node IDs.');
+    }
+    const ids = [...new Set(input.nodeIds as string[])];
+    if (!ids.length) throw new Error('Select at least one idea to practise.');
+    if (ids.length > PRACTICE_LIMIT) throw new Error(`Select up to ${PRACTICE_LIMIT} ideas.`);
+    // Only ideas in the result on screen: a cleared or re-paired check can't start a session.
+    const flagged = new Set(this.current()?.topics.map(t => t.nodeId));
+    if (ids.some(id => !flagged.has(id))) throw new Error('The review results changed. Check Anki reviews again.');
+    let nodes: ReturnType<GraphSource['graph']>['propositions'];
+    try { nodes = this.learning.graph().propositions; } catch { throw new Error("Couldn't read the LearnHarness graph. Try again."); }
+    const byId = new Map(nodes.map(n => [n.id, n]));
+    const result: PracticeNodes = { propositions: [], missing: [] };
+    for (const id of ids) {
+      const n = byId.get(id);
+      if (n && typeof n.name === 'string' && typeof n.statement === 'string') result.propositions.push({ id, name: n.name, statement: n.statement });
+      else result.missing.push(id);
+    }
+    return result;
   }
   async command(name: string, input: unknown = {}): Promise<{ check: ReviewCheck | null; running: boolean }> {
     this.active();
@@ -172,13 +197,19 @@ export class ReviewService {
         if (note.profile !== paired.profile) throw new ProfileMismatch(`AnkiConnect answered from the profile "${String(note.profile)}". Open the paired profile "${paired.profile}" or re-pair in Settings.`);
         byId.set(note.noteId as number, note);
       }
-      for (const card of batch) {
+      const matches = batch.flatMap(card => {
         const note = byId.get(card.noteId);
-        if (!note) { missing++; continue; }
+        if (!note) { missing++; return []; }
         const lh = record(note.fields) ? note.fields.LH_ID : undefined;
-        const lhValue = record(lh) && typeof lh.value === 'string' ? lh.value : undefined;
-        // The note must still be the bridge's note type and carry this card's delivery ID.
-        if (note.modelName !== MODEL_NAME || lhValue !== card.id) { changed++; continue; }
+        if (!record(lh) || lh.value !== card.id || typeof note.modelName !== 'string') { changed++; return []; }
+        return [{ card, note, name: note.modelName }];
+      });
+      const names = [...new Set(matches.map(match => match.name))];
+      const models = await this.retry(() => readNativeModels(reader, names), guard);
+      if (names.length) await guard();
+      for (const { card, note, name } of matches) {
+        const spec = noteTypeFor(card), model = models.get(name);
+        if (!nativeTypeMatches(model, spec) || (name !== spec.name && !hasOwnedStyle(model, spec))) { changed++; continue; }
         owned.push({ card, tags: note.tags as string[], cardIds: note.cards as number[] });
       }
     }
@@ -237,7 +268,7 @@ export class ReviewService {
 
     const readings: NoteReading[] = readable.map(({ card, tags, cards }) => ({
       lhId: card.id, noteId: card.noteId, nodeId: card.nodeId, nodeName: card.nodeName, sessionId: card.sessionId, sessionName: card.sessionName,
-      kind: card.kind, front: card.front, back: card.back, tags,
+      kind: card.kind, ...(card.format ? { format: card.format } : {}), front: card.front, back: card.back, tags,
       cards: cards.map(({ note: _note, ...info }) => info), reviews: cards.flatMap(c => reviews.get(c.cardId) ?? []),
     }));
     let graph: GraphInfo | null = null;

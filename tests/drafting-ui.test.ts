@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Window } from "happy-dom";
+import type { HTMLInputElement as HappyInput } from "happy-dom";
 import { mountDrafting, readableError } from "../src/drafting-ui.ts";
 import type { PluginFrontendContext } from "../sdk/index.d.ts";
 import { chooseMenu, fakeUi } from "./fake-ui.ts";
@@ -11,14 +12,15 @@ const preflight = { preflightId: "p1", nodeIds: ["n_a"], nodeCount: 1, maximumCa
 const coverage = () => ({ state: "no-cards", base: "no-cards", selectable: true, uncarded: true, canDismiss: true,
   dismissed: false, generating: false, unresolved: 0, olderSourceCards: 0, unknownSourceCards: 0, deletedNotes: 0 });
 
-function setup(options: { catalogUnavailable?: boolean; initialGraphFailure?: boolean; model?: boolean } = {}) {
+function setup(options: { catalogUnavailable?: boolean; initialGraphFailure?: boolean; model?: boolean; estimate?: Omit<typeof preflight, "skipped"> & { skipped: Array<{ nodeId: string; reason: string }>; skippedFlagRequests?: Array<{ count: number; reason: string }> } } = {}) {
   const window = new Window();
   Object.assign(globalThis, { document: window.document });
   const controller = new AbortController();
   const calls: Array<{ name: string; input: any }> = [];
   const graph: any = { nodes: [{ id: "n_a", name: "Alpha", statement: "Alpha holds under A.", statementHash: "a".repeat(64),
     cards: { waiting: 0, sent: 0, sentElsewhere: 0 }, coverage: coverage() }], missing: [], cardsPerNode: 2, paired: false, pairingWarning: false };
-  const session: any = { session: { id: "s1", title: "Session one", exists: true }, flags: [], cardsPerNode: 2, paired: false,
+  const session: any = { session: { id: "s1", title: "Session one", exists: true },
+    flags: [{ id: "f1", note: "", nodeIds: ["n_s"], pendingNodeIds: ["n_s"] }], cardsPerNode: 2, paired: false,
     nodes: [{ id: "n_s", name: "Session idea", statement: "Only in the session.", statementHash: "s".repeat(64), cards: { waiting: 0, sent: 0, sentElsewhere: 0 }, coverage: coverage(), flagged: true, flagNotes: [] }] };
   const state: any = { generationSettings: { cardsPerNode: 2, enabledKinds: ["fact", "equation"], model: options.model ? { provider: "scratch", id: "writer" } : null }, generations: [] };
   let model: ((v: { provider: string; id: string }) => void | Promise<void>) | undefined;
@@ -26,6 +28,7 @@ function setup(options: { catalogUnavailable?: boolean; initialGraphFailure?: bo
   const peers = new Set<() => void>();
   let failNextCoverage = options.initialGraphFailure;
   let recovery: (() => unknown) | undefined;
+  let settingsGate: Promise<void> | undefined;
   let mutationGate: Promise<void> | undefined, hold: Promise<void> | undefined, graphHold: Promise<void> | undefined;
   let refreshed = 0, modelMounts = 0, knowledgeMounts = 0;
   const ctx = {
@@ -35,6 +38,7 @@ function setup(options: { catalogUnavailable?: boolean; initialGraphFailure?: bo
       if (name === "coverageContext") { if (failNextCoverage) { failNextCoverage = false; throw new Error("Initial graph read failed"); } const result = structuredClone(graph); await graphHold; return result; }
       if (name === "sessionFlow") return structuredClone(session);
       if (name === "generationContext") throw new Error("Catalog unavailable");
+      if (name === "writerModelLevels") return input.id === "writer" ? ["low", "high"] : [];
       if (name === "dismissNode" || name === "restoreNode") {
         await mutationGate;
         const node = graph.nodes.find((n: any) => n.id === input.nodeId);
@@ -43,6 +47,7 @@ function setup(options: { catalogUnavailable?: boolean; initialGraphFailure?: bo
           state: dismissed ? "dismissed" : "no-cards", base: dismissed ? "dismissed" : "no-cards" });
         return structuredClone(graph);
       }
+      if (name === "generationSettings") await settingsGate;
       if (name === "generationSettings") {
         // Like the backend: a toggle applies to the saved types at the moment it arrives.
         const { toggleKind, ...rest } = input;
@@ -51,7 +56,7 @@ function setup(options: { catalogUnavailable?: boolean; initialGraphFailure?: bo
         if (toggleKind) state.generationSettings.enabledKinds = ["fact", "equation", "why", "steps", "apply", "discriminate"].filter(k => k === toggleKind.kind ? toggleKind.enabled : state.generationSettings.enabledKinds.includes(k));
       }
       if (name === "retryGeneration" && recovery) return recovery();
-      if (name === "preflight" || name === "retryGeneration") { await hold; return { ...structuredClone(preflight), followsCheapSlot: !state.generationSettings.model }; }
+      if (name === "preflight" || name === "retryGeneration") { await hold; return { ...structuredClone(options.estimate ?? preflight), settings: structuredClone(state.generationSettings), followsStrongSlot: !state.generationSettings.model }; }
       if (name === "generate") state.generations.push({ id: "p1", status: "running", nodeIds: ["n_a"], skipped: [], settings: {}, createdAt: "", tasks: [
         { requestId: "r1", status: "running", input: {}, outputAllowance: 1200, sources: [{ nodeId: "n_a", name: "Alpha" }] }] });
       if (name === "cancelGeneration") { state.generations[0].status = "cancelled"; state.generations[0].tasks[0].status = "cancelled"; }
@@ -99,6 +104,7 @@ function setup(options: { catalogUnavailable?: boolean; initialGraphFailure?: bo
       mutationGate = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
       return { resolve: () => { mutationGate = undefined; resolve(); }, reject: () => { mutationGate = undefined; reject(new Error("Graph read failed")); } };
     },
+    holdSettings: () => { let release!: () => void; settingsGate = new Promise(r => { release = r; }); return () => { settingsGate = undefined; release(); }; },
     holdEstimates: () => { let release!: () => void; hold = new Promise(r => { release = r; }); return () => { hold = undefined; release(); }; },
     onRetry: (handler: () => unknown) => { recovery = handler; },
     refreshed: () => refreshed, modelMounts: () => modelMounts, knowledgeMounts: () => knowledgeMounts,
@@ -106,12 +112,128 @@ function setup(options: { catalogUnavailable?: boolean; initialGraphFailure?: bo
     close: async () => { panel.dispose(); controller.abort(); await window.happyDOM.close(); } };
 }
 
-test("writing needs a selection, defaults to the cheap model, confirms the estimate in a dialog, then starts once", async () => {
+test("Write offers only levels supported by the pinned model and clears the override with the model", async () => {
+  const f = setup();
+  try {
+    await f.panel.setScope(undefined);
+    const selector = () => [...f.write.querySelectorAll("select")].find(select => select.closest("label")?.textContent?.startsWith("Reasoning level"));
+    assert.equal(selector(), undefined);
+    await f.pickModel({ provider: "scratch", id: "writer" });
+    assert.deepEqual([...selector()!.options].map(option => option.value), ["", "low", "high"]);
+    selector()!.value = "high"; selector()!.dispatchEvent(f.event("change") as never); await tick();
+    assert.deepEqual(f.state.generationSettings.model, { provider: "scratch", id: "writer", thinkingLevel: "high" });
+    assert.equal(selector()!.value, "high");
+    await f.pickModel({ provider: "scratch", id: "new-model" });
+    assert.deepEqual(f.state.generationSettings.model, { provider: "scratch", id: "new-model" });
+    assert.equal(selector(), undefined);
+    [...f.write.querySelectorAll("button")].find(button => button.textContent === "Clear")!.click(); await tick();
+    assert.equal(f.state.generationSettings.model, null);
+  } finally { await f.close(); }
+});
+
+test("a queued reasoning change does not restore a model that was cleared first", async () => {
+  const f = setup({ model: true });
+  try {
+    await f.panel.setScope(undefined); await tick();
+    const selector = () => [...f.write.querySelectorAll("select")].find(select => select.closest("label")?.textContent?.startsWith("Reasoning level"));
+    const level = selector()!;
+    const release = f.holdSettings();
+    [...f.write.querySelectorAll("button")].find(button => button.textContent === "Clear")!.click();
+    level.value = "high"; level.dispatchEvent(f.event("change") as never);
+    release(); await tick(); await tick();
+    assert.equal(f.state.generationSettings.model, null);
+    assert.equal(f.calls.filter(c => c.name === "generationSettings").length, 1);
+  } finally { await f.close(); }
+});
+
+test("the Cloze slider shows the saved stop after an earlier queued save redraws Write", async () => {
   const f = setup();
   try {
     await f.panel.setScope(undefined); await tick();
-    assert.match(f.text(), /Model to write cards.*Blank uses the cheap model\./s);
-    assert.doesNotMatch(f.text(), /LearnHarness cheap model/);
+    const cap = () => [...f.write.querySelectorAll("select")].find(select => select.closest("label")?.textContent?.startsWith("Most cards per idea"))!;
+    const slider = () => f.write.querySelector(".ab-write-cloze input[type=range]") as unknown as HTMLInputElement;
+    const release = f.holdSettings();
+    cap().value = "3"; cap().dispatchEvent(f.event("change") as never);
+    slider().value = "2"; slider().dispatchEvent(f.event("change") as never);
+    release(); await tick(); await tick();
+    assert.equal(f.state.generationSettings.cloze, "prefer");
+    assert.equal(slider().value, "2");
+  } finally { await f.close(); }
+});
+
+test("picking a model while Clear is still saving keeps the pick", async () => {
+  const f = setup({ model: true });
+  try {
+    await f.panel.setScope(undefined); await tick();
+    const release = f.holdSettings();
+    [...f.write.querySelectorAll("button")].find(button => button.textContent === "Clear")!.click();
+    void f.pickModel({ provider: "scratch", id: "writer" });
+    release(); await tick(); await tick();
+    assert.deepEqual(f.state.generationSettings.model, { provider: "scratch", id: "writer" });
+  } finally { await f.close(); }
+});
+
+test("a finished Cloze save does not move the slider during the next drag", async () => {
+  const f = setup();
+  try {
+    await f.panel.setScope(undefined); await tick();
+    const slider = () => f.write.querySelector(".ab-write-cloze input[type=range]") as unknown as HTMLInputElement;
+    const release = f.holdSettings();
+    slider().value = "2"; slider().dispatchEvent(f.event("change") as never);
+    slider().value = "0"; slider().dispatchEvent(f.event("input") as never);
+    release(); await tick(); await tick();
+    assert.equal(f.state.generationSettings.cloze, "prefer");
+    assert.equal(slider().value, "0", "the drag in progress keeps its stop");
+    slider().dispatchEvent(f.event("change") as never); await tick(); await tick();
+    assert.equal(f.state.generationSettings.cloze, "off");
+    assert.equal(slider().value, "0");
+  } finally { await f.close(); }
+});
+
+test("a redraw from another Write setting keeps the Cloze slider and its drag", async () => {
+  const f = setup();
+  try {
+    await f.panel.setScope(undefined); await tick();
+    const cap = () => [...f.write.querySelectorAll("select")].find(select => select.closest("label")?.textContent?.startsWith("Most cards per idea"))!;
+    const slider = () => f.write.querySelector(".ab-write-cloze input[type=range]") as unknown as HTMLInputElement;
+    const dragged = slider();
+    const release = f.holdSettings();
+    cap().value = "3"; cap().dispatchEvent(f.event("change") as never);
+    dragged.value = "2"; dragged.dispatchEvent(f.event("input") as never);
+    release(); await tick(); await tick();
+    assert.equal(f.state.generationSettings.cardsPerNode, 3);
+    assert.ok(slider() === dragged, "the redraw keeps the same slider mounted");
+    assert.equal(dragged.isConnected, true);
+    assert.equal(dragged.value, "2");
+    dragged.dispatchEvent(f.event("change") as never); await tick(); await tick();
+    assert.equal(f.state.generationSettings.cloze, "prefer");
+    assert.equal(slider().value, "2");
+  } finally { await f.close(); }
+});
+
+test("split runs disclose that earlier drafts and edits can be sent to the model", async () => {
+  const f = setup({ estimate: { ...preflight, nodeIds: ["n_a", "n_b"], nodeCount: 2,
+    batches: [...preflight.batches, { ...preflight.batches[0], nodeIds: ["n_b"] }] } });
+  try {
+    f.graph.nodes.push({ ...structuredClone(f.graph.nodes[0]), id: "n_b", name: "Beta" });
+    await f.panel.setScope(undefined); await tick();
+    for (const element of f.ideas.querySelectorAll("li input[type=checkbox]")) {
+      const box = element as unknown as HTMLInputElement;
+      box.checked = true; box.dispatchEvent(f.event("change"));
+    }
+    await tick(); f.button("Write cards for 2 ideas").click(); await tick();
+    const sent = [...f.dialog()!.querySelectorAll("dt")].find(term => term.textContent === "Sent to the model");
+    assert.match(sent?.nextElementSibling?.textContent ?? "", /Later requests may also get a limited set of earlier drafts from this run, including local edits/);
+    assert.equal(f.calls.some(c => c.name === "generate"), false);
+  } finally { await f.close(); }
+});
+
+test("writing needs a selection, defaults to the strong model, confirms the estimate in a dialog, then starts once", async () => {
+  const f = setup();
+  try {
+    await f.panel.setScope(undefined); await tick();
+    assert.match(f.text(), /Model to write cards.*Blank uses the strong model and its reasoning level\./s);
+    assert.doesNotMatch(f.text(), /LearnHarness strong model/);
     assert.equal(f.modelValue(), undefined, "the picker starts blank");
     const clear = () => [...f.write.querySelectorAll(".ab-model-row button")].find(b => b.textContent === "Clear") as unknown as HTMLButtonElement | undefined;
     assert.equal(clear(), undefined, "nothing to clear while blank");
@@ -129,7 +251,7 @@ test("writing needs a selection, defaults to the cheap model, confirms the estim
     assert.equal(clear(), undefined);
     f.button("Write cards for 1 idea").click(); await tick();
     assert.ok(f.dialog(), "estimate dialog opens");
-    assert.match(f.dialog()!.textContent!, /Up to 2.*writer \(cheap model\).*Model calls1, up to 3 with fixes.*CostNo estimate/s);
+    assert.match(f.dialog()!.textContent!, /Up to 2.*writer \(strong model\).*Model calls1, up to 3 with fixes.*CostNo estimate/s);
     const sent = [...f.dialog()!.querySelectorAll("dt")].find(term => term.textContent === "Sent to the model");
     assert.equal(sent?.nextElementSibling?.textContent, "Ideas, linked ideas, excerpts from source session messages, flag notes, and existing cards for these ideas");
     assert.equal(f.calls.some(c => c.name === "generate"), false);
@@ -159,6 +281,21 @@ test("a selection change while the dialog is open blocks the start", async () =>
     f.button("Start writing").click(); await tick();
     assert.equal(f.calls.some(c => c.name === "generate"), false);
     assert.match(f.text(), /Selection changed\. Press Write cards again/);
+  } finally { await f.close(); }
+});
+
+test("an estimate with no writable batch explains why the flag request was skipped", async () => {
+  const f = setup({ estimate: { ...preflight, batches: [], maximumCards: 0,
+    skipped: [{ nodeId: "n_a", reason: "The model cannot fit an ordinary card request." }],
+    skippedFlagRequests: Array.from({ length: 2 }, () => ({ count: 1, reason: "The noted flag group cannot fit one request." })) } });
+  try {
+    await f.panel.setScope(undefined); await tick();
+    f.select(true); await tick();
+    f.button("Write cards for 1 idea").click(); await tick();
+    assert.match(f.text(), /No ideas can be carded\. 2 flag requests skipped\. The noted flag group cannot fit one request\./);
+    assert.match(f.text(), /Alpha: The model cannot fit an ordinary card request\./);
+    assert.equal(f.dialog(), null);
+    assert.equal(f.calls.some(c => c.name === "generate"), false);
   } finally { await f.close(); }
 });
 
@@ -237,6 +374,44 @@ test("a rejected card-type toggle puts the checkbox back and tells Settings noth
   } finally { await f.close(); }
 });
 
+test("#54: the estimate says writer notes are sent, and a Settings change while it is open blocks the start", async () => {
+  const f = setup({ model: true });
+  try {
+    await f.panel.setScope(undefined); await tick();
+    f.select(true); await tick();
+    f.button("Write cards for 1 idea").click(); await tick();
+    const sent = () => [...f.dialog()!.querySelectorAll("dt")].find(term => term.textContent === "Sent to the model")?.nextElementSibling?.textContent;
+    assert.doesNotMatch(sent()!, /writer notes/);
+    f.button("Cancel").click(); await tick();
+    f.state.generationSettings.writerNotes = "Name the unit system on units cards.";
+    f.button("Write cards for 1 idea").click(); await tick();
+    assert.equal(sent(), "Ideas, linked ideas, excerpts from source session messages, flag notes, existing cards for these ideas, and your writer notes");
+    // Settings saves new notes while the estimate is open: Settings tells its peers, and Write drops the estimate.
+    f.state.generationSettings.writerNotes = "Prefer cloze for prefix facts.";
+    f.peers.forEach(peer => peer()); await tick();
+    f.button("Start writing").click(); await tick();
+    assert.equal(f.calls.some(c => c.name === "generate"), false);
+    // The next Write asks the backend for a fresh estimate.
+    f.button("Write cards for 1 idea").click(); await tick();
+    assert.equal(f.calls.filter(c => c.name === "preflight").length, 3);
+    f.button("Start writing").click(); await tick();
+    assert.equal(f.calls.filter(c => c.name === "generate").length, 1);
+  } finally { await f.close(); }
+});
+
+test("#54: a split estimate with writer notes names both the notes and the earlier drafts", async () => {
+  const f = setup({ estimate: { ...preflight, nodeIds: ["n_a", "n_b"], nodeCount: 2,
+    batches: [...preflight.batches, { ...preflight.batches[0], nodeIds: ["n_b"] }] } });
+  try {
+    f.state.generationSettings.writerNotes = "Name the unit system on units cards.";
+    await f.panel.setScope(undefined); await tick();
+    f.select(true); await tick();
+    f.button("Write cards for 1 idea").click(); await tick();
+    const sent = [...f.dialog()!.querySelectorAll("dt")].find(term => term.textContent === "Sent to the model");
+    assert.equal(sent?.nextElementSibling?.textContent, "Ideas, linked ideas, excerpts from source session messages, flag notes, existing cards for these ideas, and your writer notes. Later requests may also get a limited set of earlier drafts from this run, including local edits.");
+  } finally { await f.close(); }
+});
+
 test("a Settings change reaches Write through the shared peers without a reload", async () => {
   const f = setup();
   try {
@@ -281,6 +456,21 @@ test("finished batches can be dismissed, and dismissing the latest one empties t
   } finally { await f.close(); }
 });
 
+test("dismissing a finished batch in Write triggers onCardsChanged so Review drops its repeat skips", async () => {
+  const f = setup();
+  try {
+    f.state.generations.push({ id: "done", status: "completed", nodeIds: ["n_a"], skipped: [], settings: {}, createdAt: "", tasks: [
+      { requestId: "r-done", status: "applied", input: {}, outputAllowance: 1, sources: [],
+        result: { targets: [{ nodeId: "n_a", cards: [], skipReason: "Already covered.", earlierRepeatOf: "older" }] } }] });
+    await f.panel.setScope(undefined); await tick();
+    const before = f.refreshed(), coverageReads = f.calls.filter(c => c.name === "coverageContext").length;
+    f.button("Dismiss").click(); await tick();
+    assert.deepEqual(f.calls.find(c => c.name === "dismissGeneration")!.input, { id: "done" });
+    assert.equal(f.refreshed(), before + 1);
+    assert.equal(f.calls.filter(c => c.name === "coverageContext").length, coverageReads, "hiding a batch does not change idea coverage");
+  } finally { await f.close(); }
+});
+
 test("a running batch has the progress panel to itself", async () => {
   const f = setup();
   try {
@@ -299,10 +489,14 @@ test("the summary counts ideas that got cards, and lists the skipped ones", asyn
   const f = setup();
   try {
     f.state.generations.push({ id: "g", status: "completed", nodeIds: ["n_a", "n_b", "n_c"], skipped: [{ nodeId: "n_c", reason: "Too long" }], settings: {}, createdAt: "", tasks: [
-      { requestId: "r", status: "applied", input: {}, outputAllowance: 1, sources: [], result: { targets: [{ nodeId: "n_a", cards: [{}, {}] }, { nodeId: "n_b", cards: [], skipReason: "Couldn't check it" }] } }] });
+      { requestId: "r", status: "applied", input: {}, outputAllowance: 1, sources: [], result: { targets: [{ nodeId: "n_a", cards: [{}, {}] }, { nodeId: "n_b", cards: [], skipReason: "Already covered.", earlierRepeatOf: "older" }] } }] });
     await f.panel.setScope(undefined); await tick();
     assert.match(f.text(), /Wrote 2 cards for 1 idea\./);
     assert.match(f.text(), /2 ideas skipped/);
+    assert.match(f.text(), /The writer skipped this as a repeat\./);
+    assert.doesNotMatch(f.text(), /See Review for the comparison/);
+    assert.match(f.text(), /Too long/);
+    assert.doesNotMatch(f.text(), /Already covered/);
   } finally { await f.close(); }
 });
 
@@ -341,6 +535,70 @@ test("session scope reads only that session's ideas and preselects flagged ones;
     await f.panel.setScope(undefined); await tick();
     assert.match(f.text(), /Alpha/); assert.doesNotMatch(f.text(), /Session idea/);
     assert.match(f.text(), /No ideas selected/);
+  } finally { await f.close(); }
+});
+
+test("session preflight keeps overlap, group choices and direct choices separate", async () => {
+  const f = setup({ estimate: { ...preflight, nodeCount: 4, batches: [
+    { ...preflight.batches[0], nodeIds: ["n_s", "n_b", "n_c", "n_d"] }, { ...preflight.batches[0], nodeIds: ["n_b"] },
+  ] } });
+  try {
+    const names = ["Session idea", "Beta", "Gamma", "Delta", "Handled"];
+    const ids = ["n_s", "n_b", "n_c", "n_d", "n_e"];
+    f.session.nodes = ids.map((id, i) => ({ ...f.session.nodes[0], id, name: names[i] }));
+    f.session.flags = [
+      { id: "noted", note: "Only ask about Beta's exception", nodeIds: ids, pendingNodeIds: ids.slice(0, 4) },
+      { id: "blank", note: "", nodeIds: ["n_b"], pendingNodeIds: ["n_b"] },
+    ];
+    await f.panel.setScope({ sessionId: "s1" });
+    const toggle = (n: number) => f.ideas.querySelector<HappyInput>(`input[aria-label="Include flag ${n} request"]`)!;
+    const direct = (name: string) => [...f.ideas.querySelectorAll<HappyInput>(`input[aria-label="Select ${name} directly"]`)];
+    const estimate = async (count: number, input: unknown) => {
+      f.button(`Write cards for ${count} ${count === 1 ? "idea" : "ideas"}`).click(); await tick();
+      assert.deepEqual(f.calls.filter(c => c.name === "preflight").at(-1)!.input, input);
+    };
+    const dismiss = async () => { f.button("Cancel").click(); await tick(); };
+    assert.match(toggle(1).closest("fieldset")!.textContent!, /5 candidates.*Only ask about Beta's exception.*4 of 5 included/);
+    assert.match(toggle(2).closest("fieldset")!.textContent!, /1 candidate.*No note.*1 of 1 included/);
+    assert.equal(direct("Beta").length, 2);
+    const noted = { id: "noted", nodeIds: ids.slice(0, 4) }, blank = { id: "blank", nodeIds: ["n_b"] };
+    await estimate(4, { nodeIds: ids.slice(0, 4), backfillNodeIds: [], flagScopes: [noted, blank], independentNodeIds: [] });
+    assert.match(f.dialog()!.textContent!, /Ideas4Cards/); await dismiss();
+    toggle(1).click();
+    await estimate(1, { nodeIds: ["n_b"], backfillNodeIds: [], flagScopes: [blank], independentNodeIds: [] }); await dismiss();
+    direct("Beta")[0]!.click();
+    assert.ok(direct("Beta").every(box => box.checked), "duplicate rows share the same independent checkbox state");
+    toggle(2).click();
+    direct("Handled")[0]!.click();
+    await estimate(2, { nodeIds: ["n_b", "n_e"], backfillNodeIds: [], flagScopes: [], independentNodeIds: ["n_b", "n_e"] }); await dismiss();
+    assert.equal(f.calls.some(c => c.name === "generate"), false);
+  } finally { await f.close(); }
+});
+
+test("the whole graph lists pending flag requests unticked and sends one only when the learner includes it", async () => {
+  const f = setup();
+  try {
+    f.graph.nodes.push({ ...f.graph.nodes[0], id: "n_b", name: "Beta", statement: "Beta follows from alpha.", statementHash: "b".repeat(64), coverage: coverage() });
+    f.graph.flags = [{ id: "f1", revision: "r1", note: "Ask about the exception", nodeIds: ["n_a", "n_b"], pendingNodeIds: ["n_a", "n_b"], sessionId: "s1", sessionTitle: "Session one" }];
+    await f.panel.setScope(undefined); await tick();
+    const toggle = () => f.ideas.querySelector<HappyInput>('input[aria-label="Include flag 1 request"]')!;
+    const direct = (name: string) => f.ideas.querySelector<HappyInput>(`input[aria-label="Select ${name} directly"]`)!;
+    const estimate = async (count: number, input: unknown) => {
+      f.button(`Write cards for ${count} ${count === 1 ? "idea" : "ideas"}`).click(); await tick();
+      assert.deepEqual(f.calls.filter(c => c.name === "preflight").at(-1)!.input, input);
+      f.button("Cancel").click(); await tick();
+    };
+    assert.equal(toggle().checked, false);
+    assert.match(toggle().closest("fieldset")!.textContent!, /Flag 1 from Session one · 2 candidates.*Ask about the exception.*0 of 2 included/);
+    assert.match(f.text(), /No ideas selected/);
+    assert.match(f.text(), /Flag requests waiting in your sessions start off here\. Include one to write its ideas with its note\./);
+    // A direct tick writes the idea on its own, with no flag scope or note.
+    direct("Alpha").click(); await tick();
+    await estimate(1, { nodeIds: ["n_a"], backfillNodeIds: [] });
+    // Including the request adds its shown candidates and its scope once; the direct tick stays separate.
+    toggle().click(); await tick();
+    await estimate(2, { nodeIds: ["n_a", "n_b"], backfillNodeIds: [], flagScopes: [{ id: "f1", revision: "r1", nodeIds: ["n_a", "n_b"] }], independentNodeIds: ["n_a"] });
+    assert.equal(f.calls.some(c => c.name === "generate"), false);
   } finally { await f.close(); }
 });
 

@@ -1,18 +1,22 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { AnkiClient, AnkiError, normalizeUrl } from './client.ts';
-import { packageFingerprint } from './apkg.ts';
-import { ensureNoteType, MODEL_NAME, repairFields, updateStyling } from './note-type.ts';
+import { noteFields, packageFingerprint } from './apkg.ts';
+import { ensureNoteType, nativeTypeMatches, noteTypeFor, noteTypeInput, readNativeModels, repairFields, updateStyling } from './note-type.ts';
+import { clozeCardProblems } from '../writer/cloze.ts';
 import { renderMarkdown } from './render.ts';
-import { StateStore, sameDestination } from './state.ts';
+import { NO_NOTE_AFTER_INTERRUPTED_SEND, StateStore, sameDestination } from './state.ts';
 import { expandTagTemplate, systemTags, validateTags } from './tags.ts';
 import type { Card, CardKind, Destination, State } from './state.ts';
 import { isStoredKind } from '../writer/types.ts';
 import type { Generation, GenerationSettings } from '../generation/types.ts';
+import { assertNotRegenerating, canRegenerate, regenerationRevision, type RegenerationReview } from '../regeneration/types.ts';
+import { indexEarlierRepeats } from '../generation/earlier-repeats.ts';
+import { currentRepeat, repeatReference } from '../generation/repeat-reference.ts';
 
 export interface PublicSnapshot {
   settings: { url: string; lastDeck: string; hasApiKey: boolean; tagTemplate: string; systemTags: boolean };
   destination: Destination | null;
-  cards: (Card & { sourceStatement?: string; sourceChanged?: boolean; sourceMissing?: boolean; sourceUnavailable?: boolean })[];
+  cards: (Card & { sourceStatement?: string; sourceChanged?: boolean; sourceMissing?: boolean; sourceUnavailable?: boolean; canRegenerate?: true; regeneration?: RegenerationReview })[];
   generationSettings: GenerationSettings;
   generations: Generation[];
   recoveryError?: string;
@@ -22,8 +26,24 @@ export interface SendResult extends PublicSnapshot {
   delivery: { added: string[]; found: string[]; skipped: string[]; failed: string[]; deck: string | null; tags: string[] };
 }
 export interface DraftInput {
-  front: string; back: string; extra?: string; kind?: CardKind;
+  front: string; back: string; extra?: string; kind?: CardKind; format?: 'basic' | 'cloze';
   nodeId?: string; nodeName?: string; sessionId?: string; sessionName?: string; statementHash?: string;
+}
+/** FI-8: 'cloze' or undefined (basic). */
+function formatInput(value: unknown): 'cloze' | undefined {
+  if (value === undefined || value === 'basic') return undefined;
+  if (value === 'cloze') return 'cloze';
+  throw new Error('Invalid card format.');
+}
+/** Content checks for a hand-written or edited card. Cloze cards get the shared
+ *  assembled check (C2-C8); basic cards keep the standalone render checks. */
+function checkContent(card: { kind: string; format?: 'cloze'; front: string; back: string; extra: string }): void {
+  if (card.format === 'cloze') {
+    const problems = clozeCardProblems({ kind: card.kind as CardKind, format: 'cloze', front: card.front, back: card.back, extra: card.extra });
+    if (problems.length) throw new Error(`Cloze card: ${problems.join('; ')}.`);
+    return;
+  }
+  renderMarkdown(card.front); renderMarkdown(card.back); renderMarkdown(card.extra);
 }
 function requiredText(value: unknown, name: string): string {
   if (typeof value !== 'string' || !value.trim()) throw new Error(`${name} must not be blank.`);
@@ -41,6 +61,15 @@ function idsInput(value: unknown): string[] {
   if (!Array.isArray(value) || !value.length || value.some(id => typeof id !== 'string') || new Set(value).size !== value.length) throw new Error('Choose one or more distinct cards.');
   return value;
 }
+/** Approve, Save and Drop name the card revisions the view showed. A card changed elsewhere since
+ *  then, such as by an accepted rewrite in another view, rejects the whole action before any change. */
+function assertShownRevisions(cards: readonly Card[], revisions: unknown): void {
+  if (!Array.isArray(revisions) || revisions.length !== cards.length || revisions.some(r => typeof r !== 'string')) throw new Error('Refresh the cards and try again.');
+  const changed = cards.filter((card, i) => regenerationRevision(card) !== revisions[i]).length;
+  if (!changed) return;
+  throw new Error(cards.length === 1 ? 'This card changed in another view. Nothing was saved. Check the refreshed card and try again.'
+    : `${changed} of ${cards.length} selected cards changed in another view. Nothing was saved. Check the refreshed cards and try again.`);
+}
 function noteIds(value: unknown): number[] {
   if (!Array.isArray(value) || value.some(id => !Number.isSafeInteger(id) || id <= 0)) throw new Error('AnkiConnect returned invalid note IDs. Delivery remains unresolved.');
   return value;
@@ -51,7 +80,6 @@ function data(value: unknown): Record<string, unknown> {
 }
 // Not limited to the note type name, so a renamed note type cannot hide an earlier add.
 const query = (id: string) => `"LH_ID:${id}"`;
-const htmlText = (text: string) => text.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
 
 /** No Anki update/delete/scheduling operations. All delivery identities are durable before I/O. */
@@ -85,17 +113,30 @@ export class DeliveryService {
   }
   reportGenerationRecoveryError(error: unknown): void { this.generationRecoveryError = this.message(error); }
   snapshot(includeSource = true): PublicSnapshot {
-    const { settings, destination, cards, generationSettings, generations } = this.store.snapshot();
+    const { settings, destination, cards, generationSettings, generations, regenerations } = this.store.snapshot();
     let current: Map<string, string> | undefined, sourceUnavailable = false;
     // Source warnings are advisory. A graph read must not make a saved write look like a failure.
     if (includeSource && cards.some(card => card.sourceSnapshot)) {
       try { current = this.sourceStatements?.(); } catch { sourceUnavailable = true; }
     }
-    const publicCards = cards.map(card => card.sourceSnapshot ? { ...card, sourceStatement: card.sourceSnapshot.statement,
-      ...(sourceUnavailable ? { sourceUnavailable } : {
-        sourceMissing: current ? !current.has(card.nodeId) : false,
-        sourceChanged: current?.has(card.nodeId) ? current.get(card.nodeId) !== card.sourceSnapshot.statement : false,
-      }) } : card);
+    const rewrites = new Map(regenerations?.map(r => [r.cardId, r]));
+    const byId = new Map(cards.map(card => [card.id, card]));
+    const liveRepeat = <T extends Pick<Card, 'possibleRepeatOf' | 'possibleRepeatFingerprint'>>(ref: T) => {
+      const { possibleRepeatOf: _id, possibleRepeatFingerprint: _fingerprint, ...fields } = ref;
+      const id = currentRepeat(ref, byId);
+      return { ...fields, ...(id && { possibleRepeatOf: id }) };
+    };
+    const publicCards: PublicSnapshot['cards'] = cards.map(card => {
+      const r = rewrites.get(card.id);
+      return { ...liveRepeat(card), ...(canRegenerate(card) ? { canRegenerate: true } : {}),
+        ...(r ? { regeneration: { requestId: r.requestId, status: r.status, replacement: r.replacement && liveRepeat(r.replacement), repeatSkip: r.repeatSkip, error: r.error && this.message(r.error) } } : {}),
+        ...(card.sourceSnapshot ? { sourceStatement: card.sourceSnapshot.statement,
+          ...(sourceUnavailable ? { sourceUnavailable } : {
+            sourceMissing: current ? !current.has(card.nodeId) : false,
+            sourceChanged: current?.has(card.nodeId) ? current.get(card.nodeId) !== card.sourceSnapshot.statement : false,
+          }) } : {}),
+      };
+    });
     // A pending-result warning lasts only as long as any result still needs saving.
     const pendingWarning = generations.some(g => g.tasks.some(t => t.resultPending))
       ? 'Stop writing until the finished result can be saved or the unavailable result is abandoned.' : undefined;
@@ -153,14 +194,44 @@ export class DeliveryService {
     return found;
   }
   private async recordFound(id: string, found: number[], destination: Destination): Promise<void> {
-    await this.patchCard(id, { status: 'sent', noteId: found[0], destination, existingNote: true, presence: 'present', lastError: found.length > 1 ? 'More than one Anki note has this delivery ID. No new note was added.' : undefined });
+    await this.patchCard(id, { status: 'sent', noteId: found[0], destination, existingNote: true, presence: 'present', deliveryAbsent: undefined, lastError: found.length > 1 ? 'More than one Anki note has this delivery ID. No new note was added.' : undefined });
+  }
+  /** FI-8 (S22): a note found by LH_ID must be the card's kind of note. A basic
+   *  package imported without Mark as imported leaves the card editable, so it can
+   *  be switched to cloze and then find the old basic note. Neither a model's
+   *  display name nor its fields reliably identify its native type. */
+  private async formatConflict(client: AnkiClient, card: Card, found: number[]): Promise<boolean> {
+    const destination = await this.destination(client);
+    const notes = await client.call<unknown>('notesInfo', { notes: found });
+    await this.destination(client);
+    if (!Array.isArray(notes)) throw new Error('Invalid notesInfo response.');
+    const fields = (n: unknown): object | undefined => typeof n === 'object' && n !== null && typeof (n as { fields?: unknown }).fields === 'object' && (n as { fields: object | null }).fields || undefined;
+    const model = (n: unknown) => typeof n === 'object' && n !== null ? (n as { modelName?: unknown }).modelName : undefined;
+    // Missing or mismatched metadata is not proof of a conflict: recovery must
+    // remain unresolved until Anki provides reliable information (S10).
+    if (notes.length !== found.length || notes.some((n, i) =>
+      typeof n !== 'object' || n === null || (n as { noteId?: unknown }).noteId !== found[i] ||
+      typeof model(n) !== 'string' || !model(n) || !fields(n) ||
+      (fields(n) as Record<string, { value?: unknown }>).LH_ID?.value !== card.id)) {
+      throw new Error('Cannot verify existing Anki note metadata. Check unconfirmed sends again.');
+    }
+    const names = [...new Set(notes.map(n => model(n) as string))];
+    const types = await readNativeModels(client, names);
+    await this.destination(client);
+    if (names.every(name => nativeTypeMatches(types.get(name), noteTypeFor(card)))) return false;
+    const other = card.format === 'cloze' ? 'basic' : 'cloze';
+    const message = `This card is already in Anki as a ${other} note. Delete that note in Anki or switch the card back to ${other}.`;
+    await this.patchCard(card.id, { status: 'failed', destination, lastError: message, deliveryAbsent: undefined });
+    return true;
   }
   private async recover(client: AnkiClient, destination: Destination): Promise<string[]> {
     const matched: string[] = [];
     for (const card of this.store.snapshot().cards.filter(c => c.status === 'sending')) {
       const found = await this.find(client, card, destination);
+      // Recovery adopts through the same note type check as a send (S1, round 1).
+      if (found.length && await this.formatConflict(client, card, found)) continue;
       if (found.length) { await this.recordFound(card.id, found, destination); matched.push(card.id); }
-      else await this.patchCard(card.id, { status: 'failed', lastError: 'No note found for the interrupted send. You can retry this card.' });
+      else await this.patchCard(card.id, { status: 'failed', deliveryAbsent: true, lastError: NO_NOTE_AFTER_INTERRUPTED_SEND });
     }
     this.recoveryError = undefined;
     return matched;
@@ -183,6 +254,9 @@ export class DeliveryService {
     return this.exclusive(async () => {
       this.active();
       const value = data(input);
+      // Freeze only the affected identities; unrelated cards remain reviewable and sendable.
+      if (['send', 'markImported', 'drop', 'approve'].includes(name)) assertNotRegenerating(this.store.snapshot(), idsInput(value.ids));
+      if ((name === 'edit' || name === 'unapprove') && typeof value.id === 'string') assertNotRegenerating(this.store.snapshot(), [value.id]);
       if (name === 'settings') {
         const allowed = new Set(['url', 'apiKey', 'tagTemplate', 'systemTags']);
         if (Object.keys(value).some(k => !allowed.has(k))) throw new Error('Unsupported setting.');
@@ -221,12 +295,13 @@ export class DeliveryService {
         const front = requiredText(value.front, 'Front');
         const back = requiredText(value.back, 'Back');
         const extra = optionalText(value.extra, 'Extra');
-        // Validate rendering before a card can be approved or sent.
-        renderMarkdown(front); renderMarkdown(back); renderMarkdown(extra);
         const kind = value.kind ?? 'fact';
         if (!isStoredKind(kind)) throw new Error('Invalid card kind.');
+        const format = formatInput(value.format);
+        // Validate rendering before a card can be approved or sent.
+        checkContent({ kind, format, front, back, extra });
         const id = randomUUID();
-        const card: Card = { id, front, back, extra, kind, status: 'draft',
+        const card: Card = { id, front, back, extra, kind, ...(format ? { format } : {}), status: 'draft',
           nodeId: optionalText(value.nodeId, 'Node ID', `manual:${id}`),
           nodeName: optionalText(value.nodeName, 'Node name', 'Hand-written card'),
           sessionId: optionalText(value.sessionId, 'Session ID', 'manual'),
@@ -252,9 +327,9 @@ export class DeliveryService {
           if (cards.some(c => !['approved', 'failed'].includes(c.status) || c.noteId !== undefined)) throw new Error('Only approved or failed unsent cards can be marked as imported.');
           if (!Array.isArray(value.fingerprints) || value.fingerprints.length !== cards.length || cards.some((c, i) => packageFingerprint(c) !== (value.fingerprints as unknown[])[i])) throw new Error('Cards changed since this package was downloaded. Download a new package.');
           await packageSave(s => { for (const card of s.cards) if (ids.includes(card.id)) {
-            card.importPrevious = { status: card.status as 'approved' | 'failed', deck: card.deck, destination: card.destination, presence: card.presence, lastError: card.lastError };
+            card.importPrevious = { status: card.status as 'approved' | 'failed', deck: card.deck, destination: card.destination, presence: card.presence, lastError: card.lastError, deliveryAbsent: card.deliveryAbsent };
             card.status = 'imported'; card.deck = deck; card.importMarkId = markId;
-            delete card.noteId; delete card.destination; delete card.existingNote; delete card.presence; delete card.lastError;
+            delete card.noteId; delete card.destination; delete card.existingNote; delete card.presence; delete card.lastError; delete card.deliveryAbsent;
           } });
         } else {
           if (cards.some(c => c.status !== 'imported')) throw new Error('Only imported cards can be unmarked.');
@@ -267,6 +342,7 @@ export class DeliveryService {
             if (previous.destination !== undefined) card.destination = previous.destination;
             if (previous.presence !== undefined) card.presence = previous.presence;
             if (previous.lastError !== undefined) card.lastError = previous.lastError;
+            if (previous.deliveryAbsent) card.deliveryAbsent = true;
           } });
         }
         return { ...this.snapshot(), ...(name === 'markImported' ? { importMarkId: markId } : {}), ...(durabilityWarning ? { durabilityWarning } : {}) };
@@ -276,19 +352,41 @@ export class DeliveryService {
         if (card.status === 'sending') throw new Error('Cards with an unconfirmed send cannot be edited. Check unconfirmed sends first.');
         if (card.status === 'dropped') throw new Error('Dropped cards cannot be edited.');
         if (card.status === 'sent' || card.noteId !== undefined) throw new Error('This card was sent and cannot be edited here. Edit it in Anki.');
+        assertShownRevisions([card], [value.revision]);
         const front = requiredText(value.front, 'Front'), back = requiredText(value.back, 'Back'), extra = optionalText(value.extra, 'Extra');
-        renderMarkdown(front); renderMarkdown(back); renderMarkdown(extra);
-        await this.patchCard(card.id, { front, back, extra, status: 'draft', lastError: undefined });
+        // FI-8: an edit may switch an unsent draft between basic and cloze. Format and
+        // fields change in one write. An edit without format keeps the card's format.
+        const format = value.format === undefined ? card.format : formatInput(value.format);
+        checkContent({ kind: card.kind, format, front, back, extra });
+        await this.save(state => {
+          const index = state.cards.findIndex(c => c.id === card.id);
+          if (index < 0) throw new Error('Card not found.');
+          const next: Card = { ...state.cards[index], front, back, extra, status: 'draft' };
+          delete next.lastError; delete next.format;
+          if (format) next.format = format;
+          if (card.front !== front || card.back !== back || card.format !== format) {
+            delete next.possibleRepeatOf;
+            delete next.possibleRepeatFingerprint;
+            Object.assign(next, repeatReference(indexEarlierRepeats(state.cards, { cardId: card.id, generationId: card.generationId }).possible(next), state.cards));
+          }
+          state.cards[index] = next;
+        });
       } else if (name === 'drop') {
         const cards = idsInput(value.ids).map(id => this.card(id));
         if (cards.some(c => c.status === 'imported')) throw new Error('This card was imported and cannot be edited here. Edit it in Anki.');
         if (cards.some(c => c.noteId || ['sending', 'sent', 'dropped'].includes(c.status))) throw new Error('Only unsent editable cards can be dropped.');
+        assertShownRevisions(cards, value.revisions);
         await this.save(s => { for (const card of s.cards) if (cards.some(c => c.id === card.id)) card.status = 'dropped'; });
       } else if (name === 'approve') {
         const cards = idsInput(value.ids).map(id => this.card(id));
         if (cards.some(c => c.status === 'imported')) throw new Error('This card was imported and cannot be edited here. Edit it in Anki.');
         if (cards.some(c => c.noteId || ['sending', 'sent', 'dropped'].includes(c.status))) throw new Error('Only unsent drafts or failed cards can be approved.');
+        assertShownRevisions(cards, value.revisions);
         await this.save(s => { for (const card of s.cards) if (cards.some(c => c.id === card.id)) card.status = 'approved'; });
+      } else if (name === 'unapprove') {
+        const card = this.card(requiredText(value.id, 'Card'));
+        if (card.status !== 'approved' || card.noteId !== undefined) throw new Error('Only approved, unsent cards can be returned to Draft.');
+        await this.save(s => { s.cards.find(c => c.id === card.id)!.status = 'draft'; });
       } else if (name === 'send') {
         const ids = idsInput(value.ids);
         const deck = requiredText(value.deck, 'Deck').trim();
@@ -312,54 +410,83 @@ export class DeliveryService {
         const skipped = ids.filter(id => !found.includes(id) && !cards.some(c => c.id === id));
         const added: string[] = [], failed: string[] = [], tags = new Set<string>();
         let deckReady = false;
-        for (const selected of cards) {
-          this.active();
-          const card = this.card(selected.id);
-          // A retry always looks up its durable UUID before any new addNote.
-          const existing = await this.find(client, card, destination);
-          if (existing.length) { await this.recordFound(card.id, existing, destination); found.push(card.id); continue; }
-          await this.destination(client);
-          // Model fields may have been edited in Anki while this batch was running.
-          await ensureNoteType(client);
-          if (!deckReady) {
-            await this.destination(client);
-            await client.call('createDeck', { deck });
-            await this.save(s => { s.settings.lastDeck = deck; });
-            deckReady = true;
+        try {
+          // Settle cards already in Anki first; they need no note type.
+          const toAdd: Card[] = [];
+          for (const selected of cards) {
+            this.active();
+            const card = this.card(selected.id);
+            const existing = await this.find(client, card, destination);
+            if (!existing.length) toAdd.push(card);
+            else if (await this.formatConflict(client, card, existing)) failed.push(card.id);
+            else { await this.recordFound(card.id, existing, destination); found.push(card.id); }
           }
-          const noteTags = [...new Set([...chosenTags, ...(settings.systemTags === false ? [] : systemTags(card.kind))])];
-          const fields = {
-            Front: renderMarkdown(card.front), Back: renderMarkdown(card.back), Extra: renderMarkdown(card.extra),
-            Source: htmlText(`${card.sessionName} / ${card.nodeName}`), LH_ID: card.id, LH_Node: htmlText(card.nodeId),
-          };
-          await this.patchCard(card.id, { status: 'sending', deck, destination, lastError: undefined });
-          let result: unknown;
-          try {
+          // Check every note type the rest need before the first note, so a broken type stops the
+          // batch before anything is sent. Each note is still checked again before its addNote.
+          for (const spec of new Map(toAdd.map(c => { const spec = noteTypeFor(c); return [spec.name, spec] as const; })).values()) {
             await this.destination(client);
-            result = await client.call('addNote', { note: { deckName: deck, modelName: MODEL_NAME, fields,
-              tags: noteTags,
-              options: { allowDuplicate: false, duplicateScope: 'deck', duplicateScopeOptions: { deckName: deck, checkChildren: false, checkAllModels: false } } } });
-          } catch (error) {
-            // API rejections are definite, but still look up the UUID before failing.
-            if (error instanceof AnkiError && error.kind === 'api') {
-              const existing = await this.find(client, this.card(card.id), destination);
-              if (existing.length) { await this.recordFound(card.id, existing, destination); found.push(card.id); }
-              else { await this.patchCard(card.id, { status: 'failed', lastError: this.message(error) }); failed.push(card.id); }
-              continue;
+            await ensureNoteType(client, spec);
+          }
+          for (const selected of toAdd) {
+            this.active();
+            const card = this.card(selected.id);
+            // A retry always looks up its durable UUID before any new addNote.
+            const existing = await this.find(client, card, destination);
+            if (existing.length) {
+              if (await this.formatConflict(client, card, existing)) { failed.push(card.id); continue; }
+              await this.recordFound(card.id, existing, destination); found.push(card.id); continue;
             }
-            await this.patchCard(card.id, { lastError: `Send unconfirmed: ${this.message(error)}. Use Check unconfirmed sends before retrying.` });
-            this.recoveryError = this.message(error);
-            throw error;
+            await this.destination(client);
+            // Model fields may have been edited in Anki while this batch was running.
+            const spec = noteTypeFor(card);
+            await ensureNoteType(client, spec);
+            if (!deckReady) {
+              await this.destination(client);
+              await client.call('createDeck', { deck });
+              await this.save(s => { s.settings.lastDeck = deck; });
+              deckReady = true;
+            }
+            const noteTags = [...new Set([...chosenTags, ...(settings.systemTags === false ? [] : systemTags(card.kind, card.format))])];
+            const fields = noteFields(card);
+            await this.patchCard(card.id, { status: 'sending', deck, destination, lastError: undefined, deliveryAbsent: undefined });
+            let result: unknown;
+            try {
+              await this.destination(client);
+              result = await client.call('addNote', { note: { deckName: deck, modelName: spec.name, fields,
+                tags: noteTags,
+                options: { allowDuplicate: false, duplicateScope: 'deck', duplicateScopeOptions: { deckName: deck, checkChildren: false, checkAllModels: false } } } });
+            } catch (error) {
+              // API rejections are definite, but still look up the UUID before failing.
+              if (error instanceof AnkiError && error.kind === 'api') {
+                const existing = await this.find(client, this.card(card.id), destination);
+                if (existing.length && await this.formatConflict(client, this.card(card.id), existing)) failed.push(card.id);
+                else if (existing.length) { await this.recordFound(card.id, existing, destination); found.push(card.id); }
+                else { await this.patchCard(card.id, { status: 'failed', lastError: this.message(error), deliveryAbsent: true }); failed.push(card.id); }
+                continue;
+              }
+              await this.patchCard(card.id, { lastError: `Send unconfirmed: ${this.message(error)}. Use Check unconfirmed sends before retrying.` });
+              this.recoveryError = this.message(error);
+              throw error;
+            }
+            if (!Number.isSafeInteger(result) || (result as number) <= 0) {
+              await this.patchCard(card.id, { lastError: 'Invalid AnkiConnect result. Use Check unconfirmed sends before retrying.' });
+              throw new Error('Unconfirmed send. Use Check unconfirmed sends before retrying.');
+            }
+            // Profile changes during a call leave the UUID unresolved rather than asserting a destination.
+            await this.destination(client);
+            await this.patchCard(card.id, { status: 'sent', noteId: result as number, presence: 'present' });
+            added.push(card.id);
+            for (const tag of noteTags) tags.add(tag);
           }
-          if (!Number.isSafeInteger(result) || (result as number) <= 0) {
-            await this.patchCard(card.id, { lastError: 'Invalid AnkiConnect result. Use Check unconfirmed sends before retrying.' });
-            throw new Error('Unconfirmed send. Use Check unconfirmed sends before retrying.');
-          }
-          // Profile changes during a call leave the UUID unresolved rather than asserting a destination.
-          await this.destination(client);
-          await this.patchCard(card.id, { status: 'sent', noteId: result as number, presence: 'present' });
-          added.push(card.id);
-          for (const tag of noteTags) tags.add(tag);
+        } catch (error) {
+          if (cards.length < 2) throw error;
+          // Say how far a stopped batch got. Each card already records its own outcome.
+          const settled = new Set([...added, ...found, ...failed]);
+          const unconfirmed = cards.filter(c => !settled.has(c.id) && this.card(c.id).status === 'sending').length;
+          const already = cards.filter(c => found.includes(c.id)).length;
+          const counts = [`${added.length} sent`, ...(already ? [`${already} already in Anki`] : []), ...(failed.length ? [`${failed.length} failed`] : []),
+            ...(unconfirmed ? [`${unconfirmed} unconfirmed`] : []), `${cards.filter(c => !settled.has(c.id)).length - unconfirmed} not sent`];
+          throw new Error(`${this.message(error).replace(/[.\s]*$/, '.')} The batch of ${cards.length} cards stopped: ${counts.join(', ')}.${unconfirmed ? ' Use Check unconfirmed sends before retrying.' : ''}`);
         }
         return { ...this.snapshot(), delivery: { added, found, skipped, failed, deck: added.length ? deck : null, tags: [...tags] } } satisfies SendResult;
       } else if (name === 'reconcile') {
@@ -393,7 +520,8 @@ export class DeliveryService {
         if (paired) expectDestination(value.expectedDestination, paired, 'Paired destination changed. Check it and confirm again.');
         const client = this.client();
         await this.destination(client);
-        if (name === 'repairFields') await repairFields(client); else await updateStyling(client);
+        const spec = noteTypeInput(value.noteType);
+        if (name === 'repairFields') await repairFields(client, spec); else await updateStyling(client, spec);
       } else throw new Error('Unknown Anki Bridge operation.');
       return this.snapshot();
     });

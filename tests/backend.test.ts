@@ -7,6 +7,7 @@ import type { PluginBackendContext } from '../sdk/index.d.ts';
 import { activate } from '../src/backend.ts';
 import type { PublicSnapshot } from '../src/anki/delivery.ts';
 import { FakeHost } from './fake-host.ts';
+import { shown } from './shown-revisions.ts';
 
 function context(directory: string, controller = new AbortController()) {
   const c = new FakeHost().context(directory, controller);
@@ -17,11 +18,15 @@ test('backend activation registers public operations without graph, model or net
   const directory = await mkdtemp(path.join(os.tmpdir(), 'anki-backend-'));
   const c = context(directory); const close = await activate(c.ctx);
   try {
-    assert.equal(c.handlers.size, 36);
+    assert.equal(c.handlers.size, 48);
+    for (const name of ['preflightRegeneration', 'regenerateCard', 'acceptRegeneration', 'keepOriginalCard', 'retryRegenerationResult', 'preflightRewriteAnyway', 'rewriteAnyway', 'preflightWriteAnyway', 'dismissRepeatSkip']) assert.ok(c.handlers.has(name));
+    assert.ok(c.handlers.has('unapprove'));
+    assert.ok(c.handlers.has('writerModelLevels'));
+    assert.ok(c.handlers.has('practiceNodes'));
     assert.ok(c.handlers.has('abandonGenerationResult'));
     const added = await c.call('draft', { front: 'Prompt', back: 'Answer' });
     assert.equal(added.cards[0].status, 'draft');
-    await c.call('approve', { ids: [added.cards[0].id] });
+    await c.call('approve', shown(added.cards, [added.cards[0].id]));
     await assert.rejects(c.call('send', { ids: [added.cards[0].id], deck: 'Scratch' }), /Choose a profile for this address in settings first/);
     // Unpaired and with no Anki at all, a download still works and changes nothing.
     const before = await readFile(path.join(directory, 'state.json'), 'utf8');

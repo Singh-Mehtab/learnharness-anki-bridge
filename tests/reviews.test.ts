@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { AnkiClient } from '../src/anki/client.ts';
 import { REVIEW_READ_ACTIONS, ReviewReader } from '../src/anki/review-reader.ts';
+import { CLOZE_CSS } from '../src/anki/note-type.ts';
 import { initialState, StateStore } from '../src/anki/state.ts';
 import type { Card, State } from '../src/anki/state.ts';
 import { ReviewService, REVIEW_BATCH } from '../src/reviews/service.ts';
@@ -21,7 +22,7 @@ const WRITES = ['addNote', 'addNotes', 'updateNoteFields', 'updateNote', 'update
   'answerCards', 'forgetCards', 'relearnCards', 'setDueDate', 'setEaseFactors', 'setSpecificValueOfCard', 'insertReviews', 'createDeck', 'guiBrowse', 'cardReviews', 'getLatestReviewID', 'findNotes', 'findCards'];
 
 type Answer = { check: ReviewCheck | null; running: boolean };
-interface Local { node: string; name?: string; session?: string; sessionName?: string; noteId?: number; status?: Card['status']; profile?: string; front?: string }
+interface Local { node: string; name?: string; session?: string; sessionName?: string; noteId?: number; status?: Card['status']; profile?: string; front?: string; format?: 'cloze' }
 
 async function setup(locals: Local[], notes: (ids: string[]) => FakeNote[], options: { profile?: string | null; strictReviews?: boolean; graph?: () => any; paired?: boolean } = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'anki-bridge-reviews-'));
@@ -31,7 +32,7 @@ async function setup(locals: Local[], notes: (ids: string[]) => FakeNote[], opti
   const destination = { url: anki.url, profile: 'Throwaway' };
   const state: State = { ...initialState(), settings: { url: anki.url, apiKey: '', lastDeck: 'Scratch' }, destination: options.paired === false ? null : destination,
     cards: locals.map((l, i) => ({ id: ids[i]!, nodeId: l.node, nodeName: l.name ?? `Idea ${l.node}`, statementHash: 'h', sessionId: l.session ?? 'chat-1', sessionName: l.sessionName ?? 'Lecture one',
-      kind: 'fact', front: l.front ?? `Front ${i}`, back: `Back ${i}`, extra: '', status: l.status ?? 'sent',
+      kind: 'fact', ...(l.format ? { format: l.format } : {}), front: l.front ?? `Front ${i}`, back: `Back ${i}`, extra: '', status: l.status ?? 'sent',
       ...((l.status ?? 'sent') === 'sent' ? { deck: 'Scratch', noteId: l.noteId ?? 1000 + i, destination: { url: anki.url, profile: l.profile ?? 'Throwaway' } } : {}) })) };
   await store.replace(state);
   const graph = options.graph ?? (() => ({ propositions: [{ id: 'node-a' }, { id: 'node-b' }, { id: 'node-c' }, { id: 'node-d' }], nodeSessions: { 'node-a': ['chat-1', 'chat-2'] }, sessions: { 'chat-1': 'Lecture one (graph)', 'chat-2': 'Workshop' } }));
@@ -120,6 +121,40 @@ test('unrelated notes, other profiles, drafts, changed notes and wrong note type
     assert.deepEqual(asked.sort(), [1000, 1003, 1004], 'only notes sent to the paired profile are requested');
     const cards = t.anki.state.requests.filter(r => r.action === 'cardsInfo' || r.action === 'getReviewsOfCards').flatMap(r => r.params.cards);
     assert.deepEqual([...new Set(cards)], [2000], 'cards of changed or unrelated notes are never read');
+    allowedOnly(t.anki.actions());
+  } finally { await t.cleanup(); }
+});
+
+test('review checks accept a renamed owned Cloze model of the right native type', async () => {
+  const t = await setup([
+    { node: 'node-a', format: 'cloze', front: 'The conserved quantity is {{blank}}.' },
+    { node: 'node-b', format: 'cloze', front: 'This fixture is {{blank}}.' },
+  ], ids => [
+    { noteId: 1000, lhId: ids[0]!, modelName: 'Renamed Cloze', cards: [{ cardId: 2000, lapses: 3, reps: 8 }] },
+    { noteId: 1001, lhId: ids[1]!, modelName: 'LearnHarness Cloze', cards: [{ cardId: 2001, lapses: 6, reps: 8 }] },
+  ]);
+  try {
+    t.anki.state.models.set('Renamed Cloze', { type: 1, css: CLOZE_CSS });
+    t.anki.state.models.set('LearnHarness Cloze', { type: 0, css: CLOZE_CSS });
+    const { check } = await t.call('checkReviews', { expectedDestination: t.destination });
+    assert.deepEqual(check!.topics.map(topic => topic.nodeId), ['node-a']);
+    assert.equal(check!.counts.checked, 1);
+    assert.equal(check!.counts.changed, 1);
+    allowedOnly(t.anki.actions());
+  } finally { await t.cleanup(); }
+});
+
+test('malformed native model metadata fails a review instead of counting changed notes', async () => {
+  const t = await setup([{ node: 'node-a' }], ids => [
+    { noteId: 1000, lhId: ids[0]!, cards: [{ cardId: 2000, lapses: 4, reps: 8 }] },
+  ]);
+  try {
+    for (const malformed of [{}, [], [{ name: 'LearnHarness Basic', type: 'basic', css: '' }]]) {
+      t.anki.state.raw.set('findModelsByName', malformed);
+      await assert.rejects(t.call('checkReviews', { expectedDestination: t.destination }), /AnkiConnect returned unexpected note type metadata/);
+      assert.equal((await t.call('lastReviewCheck')).check, null);
+    }
+    assert.ok(!t.anki.actions().includes('cardsInfo'));
     allowedOnly(t.anki.actions());
   } finally { await t.cleanup(); }
 });
@@ -268,7 +303,7 @@ test('the reader refuses every action outside the allowlist before any request',
     await assert.rejects(reader.call(action), /may not call/);
   }
   assert.deepEqual(sent, []);
-  assert.deepEqual([...REVIEW_READ_ACTIONS].sort(), ['cardsInfo', 'getActiveProfile', 'getReviewsOfCards', 'notesInfo', 'version']);
+  assert.deepEqual([...REVIEW_READ_ACTIONS].sort(), ['cardsInfo', 'findModelsByName', 'getActiveProfile', 'getReviewsOfCards', 'notesInfo', 'version']);
 });
 
 test('signal thresholds and the 30-day window', () => {
@@ -428,5 +463,58 @@ test('round 2 S2: a retried history read uses the refreshed lapse count', async 
     const { check } = await t.call('checkReviews');
     assert.deepEqual(check!.topics.map(x => x.nodeId), ['node-a']);
     assert.equal(check!.topics[0]!.cards[0]!.lapses, 3);
+  } finally { await t.cleanup(); }
+});
+
+test('FI-8: a cloze card matches only a LearnHarness Cloze note, and its evidence carries the format', async () => {
+  const t = await setup([
+    { node: 'node-a', format: 'cloze', front: 'In SI units, \\([\\hbar] = {{blank}}\\)' },
+    { node: 'node-b', format: 'cloze' },
+    { node: 'node-c' },
+  ], ids => [
+    { noteId: 1000, lhId: ids[0]!, modelName: 'LearnHarness Cloze', cards: [{ cardId: 2000, lapses: 5, reps: 9 }] },
+    { noteId: 1001, lhId: ids[1]!, modelName: 'LearnHarness Basic', cards: [{ cardId: 2001, lapses: 5, reps: 9 }] },
+    { noteId: 1002, lhId: ids[2]!, modelName: 'LearnHarness Cloze', cards: [{ cardId: 2002, lapses: 5, reps: 9 }] },
+  ]);
+  try {
+    const { check } = await t.call('checkReviews', { expectedDestination: t.destination });
+    assert.deepEqual(check!.topics.map(x => x.nodeId), ['node-a']);
+    assert.equal(check!.topics[0]!.cards[0]!.format, 'cloze');
+    assert.equal(check!.counts.changed, 2);
+    allowedOnly(t.anki.actions());
+  } finally { await t.cleanup(); }
+});
+
+test('#52: practiceNodes returns current graph text for flagged ideas only, without contacting Anki', async () => {
+  let nodes: { id: string; name?: string; statement?: string }[] = [
+    { id: 'node-a', name: 'Radius', statement: 'R grows as A to the one third.' },
+    { id: 'node-b', name: 'Femto', statement: 'Femto is 10^-15.' },
+    { id: 'node-c', name: 'Quiet', statement: 'Not flagged.' },
+  ];
+  const t = await setup([{ node: 'node-a' }, { node: 'node-b' }, { node: 'node-c' }], ids => [
+    { noteId: 1000, lhId: ids[0]!, cards: [{ cardId: 2000, lapses: 4 }] },
+    { noteId: 1001, lhId: ids[1]!, tags: ['leech'], cards: [{ cardId: 2001 }] },
+    { noteId: 1002, lhId: ids[2]!, cards: [{ cardId: 2002, lapses: 0, reps: 5 }] },
+  ], { graph: () => ({ propositions: nodes, nodeSessions: {}, sessions: {} }) });
+  try {
+    assert.throws(() => t.service.practiceNodes({ nodeIds: ['node-a'] }), /review results changed/);
+    await t.call('checkReviews', { expectedDestination: t.destination });
+    const before = t.anki.actions().length, bytes = await t.bytes();
+    assert.deepEqual(t.service.practiceNodes({ nodeIds: ['node-b', 'node-a', 'node-b'] }), { propositions: [
+      { id: 'node-b', name: 'Femto', statement: 'Femto is 10^-15.' },
+      { id: 'node-a', name: 'Radius', statement: 'R grows as A to the one third.' },
+    ], missing: [] });
+    // Unflagged or unknown ideas can't start a session from here.
+    assert.throws(() => t.service.practiceNodes({ nodeIds: ['node-c'] }), /review results changed/);
+    // The graph is read now: renamed text wins, deleted ideas come back as missing.
+    nodes = [{ id: 'node-a', name: 'Nuclear radius', statement: 'Updated.' }];
+    assert.deepEqual(t.service.practiceNodes({ nodeIds: ['node-a', 'node-b'] }), { propositions: [{ id: 'node-a', name: 'Nuclear radius', statement: 'Updated.' }], missing: ['node-b'] });
+    for (const bad of [{}, { nodeIds: 'node-a' }, { nodeIds: [''] }, { nodeIds: [1] }, { nodeIds: ['node-a'], extra: 1 }]) assert.throws(() => t.service.practiceNodes(bad), /Expected a list/);
+    assert.throws(() => t.service.practiceNodes({ nodeIds: [] }), /at least one/);
+    assert.throws(() => t.service.practiceNodes({ nodeIds: Array.from({ length: 65 }, (_, i) => `n${i}`) }), /up to 64/);
+    assert.equal(t.anki.actions().length, before, 'no Anki request');
+    assert.deepEqual(await t.bytes(), bytes, 'no state write');
+    await t.call('clearReviewCheck');
+    assert.throws(() => t.service.practiceNodes({ nodeIds: ['node-a'] }), /review results changed/);
   } finally { await t.cleanup(); }
 });

@@ -6,25 +6,55 @@ import type { PackageResult as ExportResult } from "./anki/apkg.ts";
 type PackageResult = ExportResult & { requestTags: string[] };
 import { packageRevision } from "./anki/package-revision.ts";
 import { expandTagTemplate, matchTagCase, tagSuggestions, validateTags } from "./anki/tags.ts";
-import { isWaitingCard } from "./coverage/flow.ts";
+import { isWaitingCard, type CoverageContext } from "./coverage/flow.ts";
+import { earlierRepeatSkips, repeatCardPreview } from "./earlier-repeats-ui.ts";
+import { isEarlierRepeatCard } from "./generation/earlier-repeats.ts";
+import type { EarlierRepeatSkipRef, Generation } from "./generation/types.ts";
 import { KIND_NAMES } from "./kinds-ui.ts";
-import { CORE_KINDS, isStoredKind } from "./writer/types.ts";
+import { CLOZE_KINDS, CORE_KINDS, isStoredKind } from "./writer/types.ts";
+import { answerPreview, BLANK, questionPreview, toBasic, toCloze } from "./writer/cloze.ts";
 import type { Connection, Destination, Peers, Settings } from "./settings-ui.ts";
 import { base64Bytes, button, confirmDialog, el, field, input, moreMenu, pill, plural, RenderScope, saveFile, status, textarea } from "./ui.ts";
 import type { ButtonHandle } from "./ui.ts";
+import { regenerationRevision, type RegenerationReview } from "./regeneration/types.ts";
+import { replacementComparison, rewriteDecision, rewriteForm } from "./regeneration/review-ui.ts";
 
 interface Card {
   id: string; nodeId: string; statementHash: string; sessionId: string; nodeName: string; sessionName: string;
   kind: string; front: string; back: string; extra: string;
+  /** FI-8: absent means basic. */
+  format?: "cloze";
   status: "draft" | "approved" | "sending" | "sent" | "imported" | "failed" | "dropped";
   deck?: string; noteId?: number; existingNote?: true; destination?: Destination; lastError?: string;
   presence?: "present" | "deleted" | "unknown";
+  possibleRepeatOf?: string;
   sourceStatement?: string; sourceChanged?: boolean; sourceMissing?: boolean; sourceUnavailable?: boolean;
+  canRegenerate?: true; regeneration?: RegenerationReview;
 }
-export interface Snapshot { settings: Settings; destination: Destination | null; cards: Card[]; recoveryError?: string; generationRecoveryError?: string; durabilityWarning?: string; importMarkId?: string }
-type Fields = { front: string; back: string; extra: string };
+export interface Snapshot { settings: Settings; destination: Destination | null; cards: Card[]; generations?: Generation[]; recoveryError?: string; generationRecoveryError?: string; durabilityWarning?: string; importMarkId?: string }
+/** Editor values. format is part of an edit (FI-8), so a switch with no text change still saves. */
+type Fields = { front: string; back: string; extra: string; format?: "cloze" };
+const isClozeKind = (kind: string) => (CLOZE_KINDS as readonly string[]).includes(kind);
+/** Preview text for a field: a cloze card shows the question with [...] and the answer filled in. */
+function previewText(key: "front" | "back" | "extra", fields: Fields): string {
+  if (fields.format !== "cloze" || key === "extra") return fields[key];
+  if (!fields.front.includes(BLANK)) return key === "front" ? fields.front : fields.back;
+  return key === "front" ? questionPreview(fields.front) : answerPreview(fields.front, fields.back);
+}
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const words = (text: string) => text.trim().split(/\s+/u).filter(Boolean).length;
+interface ModelSummary {
+  model?: { id: string; thinkingLevel?: string };
+  modelName?: string;
+  followsStrongSlot?: boolean;
+}
+interface RewritePreflight extends ModelSummary {
+  preflightId: string;
+  estimatedCost: number | null;
+}
+function formatPreflightModel(p: ModelSummary): string {
+  return `${p.modelName ?? p.model?.id ?? ""}${p.model?.thinkingLevel ? `, ${p.model.thinkingLevel} reasoning` : ""}${p.followsStrongSlot ? " (strong model)" : ""}`;
+}
 
 const STATUS: Record<Card["status"], { text: string; tone: "neutral" | "good" | "warn" | "bad" | "info" }> = {
   draft: { text: "Draft", tone: "neutral" }, approved: { text: "Approved", tone: "good" }, sending: { text: "Unconfirmed", tone: "warn" },
@@ -65,22 +95,31 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
   const importedPanel = el("div", undefined, "ab-sent");
   importedPanel.setAttribute("role", "status"); importedPanel.hidden = true;
   const list = el("div", undefined, "ab-cards");
+  const repeatSkips = el("section", undefined, "ab-repeat-skips"); repeatSkips.hidden = true;
   const history = el("details", undefined, "ab-history");
-  host.append(banner, sendBar, feedback, sentPanel, downloadPanel, importedPanel, list, history);
+  host.append(banner, sendBar, feedback, sentPanel, downloadPanel, importedPanel, repeatSkips, list, history);
 
   const menuSlot = options.headerAside;
   let state: Snapshot | undefined, connection: Connection | undefined, connectionError = "";
   let disposed = false, busy = false, refreshPending = false, actions = 0;
   let deckTouched = false, tagsTouched = false;
   const edits = new Map<string, Fields>();
+  /** Fields as they were before a pending format switch; switching back restores them exactly. */
+  const beforeSwitch = new Map<string, Fields>();
+  /** Counts format switches per card, so a switch redraws its row. */
+  const switches = new Map<string, number>();
   const editing = new Set<string>();
+  /** The card revision each open editor started from. Save names it, so an edit never overwrites a change made elsewhere. */
+  const editBase = new Map<string, string>();
   /** Cards whose save is in flight. Their editors stay read-only across re-renders. */
   const saving = new Set<string>();
   let packageMarkInFlight = false;
+  let regenerationTimer: ReturnType<typeof setTimeout> | undefined;
   const alive = () => !disposed && !signal.aborted && !ctx.signal.aborted;
   const historyScope = new RenderScope(signal), barScope = new RenderScope(signal), bannerScope = new RenderScope(signal);
   const rows = new Map<string, { key: string; scope: RenderScope; view: ReturnType<typeof renderCard> }>();
-  let bannerKey = "", historyKey = "";
+  const repeatScope = new RenderScope(signal);
+  let bannerKey = "", historyKey = "", repeatSkipsKey = "";
   let approveAll: ButtonHandle | undefined, sendAll: ButtonHandle | undefined, downloadAll: ButtonHandle | undefined;
   let bulkTargetKey: string | undefined;
   const sentScope = new RenderScope(signal), downloadScope = new RenderScope(signal), importedScope = new RenderScope(signal);
@@ -110,6 +149,33 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
     button(ctx, actionsBox, s, { label: "Dismiss", variant: "ghost", onClick: hideSent });
     revealPanel(icon, text, actionsBox);
   }
+  async function dropCard(card: Card): Promise<string> {
+    const next = await shownCall("drop", { ids: [card.id], revisions: [regenerationRevision(card)] });
+    edits.delete(card.id);
+    if (!alive() || next.durabilityWarning || next.cards.some(c => c.nodeId === card.nodeId && isWaitingCard(c))) return "Card dropped.";
+    // Dropping is already saved. A failed coverage read must not report it as a failed drop.
+    let coverage: CoverageContext;
+    try { coverage = await ctx.call<CoverageContext>("coverageContext"); }
+    catch { return "Card dropped."; }
+    const node = coverage.nodes?.find(n => n.id === card.nodeId);
+    if (!alive() || !node?.coverage.canDismiss || node.statementHash !== card.statementHash) return "Card dropped.";
+    const s = sentScope.reset();
+    sentPanel.dataset.kind = "drop";
+    const text = el("div", undefined, "ab-sent-text");
+    text.append(el("p", "Card dropped", "ab-sent-title"), el("p", node.name, "ab-sent-detail"));
+    const actionsBox = el("div", undefined, "ab-actions");
+    button(ctx, actionsBox, s, { label: "Don't make cards for this idea", onClick: () => {
+      if (s.aborted) return;
+      return run(async () => {
+        await ctx.call("dismissNode", { nodeId: node.id, statementHash: node.statementHash });
+        await options.onChanged();
+        return "Idea dismissed.";
+      });
+    } });
+    button(ctx, actionsBox, s, { label: "Close", variant: "ghost", onClick: hideSent });
+    revealPanel(text, actionsBox);
+    return "";
+  }
   function revealPanel(...children: HTMLElement[]): void {
     sentPanel.replaceChildren(...children);
     sentPanel.hidden = false;
@@ -132,9 +198,15 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
     const actionsBox = el("div", undefined, "ab-actions");
     // Download again re-exports through the backend, which rejects imported or
     // sent cards even when this view's snapshot is stale.
-    const eligible = () => !packageMarkInFlight && result.ids.every((id, i) => { const card = state?.cards.find(c => c.id === id); return card && result.revisions[i] === packageRevision(card) && (card.status === "approved" || card.status === "failed") && card.noteId === undefined; });
+    // A pending edit, including an unsaved format switch, blocks both actions, as
+    // Mark as imported already did: the package must match what the editor shows (S21).
+    const pendingEdit = () => result.ids.some(id => editing.has(id));
+    const eligible = () => !packageMarkInFlight && result.ids.every((id, i) => { const card = state?.cards.find(c => c.id === id); return card && !card.regeneration && result.revisions[i] === packageRevision(card) && (card.status === "approved" || card.status === "failed") && card.noteId === undefined; });
     const warning = el("p", "", "ab-sent-detail ab-warning"); text.append(warning);
-    const again = button(ctx, actionsBox, s, { label: "Download again", onClick: () => { if (eligible()) void downloadAgain(result, bytes); } });
+    const again = button(ctx, actionsBox, s, { label: "Download again", onClick: () => {
+      if (pendingEdit()) { feedback.show("Save or cancel your edits before downloading these cards again.", "error"); return; }
+      if (eligible()) void downloadAgain(result, bytes);
+    } });
     const mark = button(ctx, actionsBox, s, { label: "Mark as imported", onClick: () => { if (eligible()) void packageAction("markImported", result, bytes, s); } });
     syncReceipt = () => { const blocked = !eligible(); again.update({ disabled: blocked }); mark.update({ disabled: blocked }); warning.textContent = packageMarkInFlight ? "Marking cards as imported…" : blocked ? "Some cards are no longer eligible. Dismiss this receipt and review the cards." : ""; };
     button(ctx, actionsBox, s, { label: "Dismiss", variant: "ghost", onClick: hideDownload });
@@ -196,10 +268,18 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
       if (alive()) { state = next; await options.onChanged(); }
       return next;
     } catch (error) {
-      if (name === "send" && alive()) {
-        // A failed send may still have saved per-card results.
+      if ((name === "send" || name === "generate" || name === "dismissRepeatSkip" || name === "regenerateCard" || name === "acceptRegeneration" || name === "keepOriginalCard" || name === "retryRegenerationResult" || name === "rewriteAnyway") && alive()) {
+        // A failed or stale action can still leave a different saved snapshot.
         try { const fresh = await ctx.call<Snapshot>("snapshot"); if (alive()) { state = fresh; await options.onChanged(); } } catch { /* Keep the send error. */ }
       }
+      throw error;
+    }
+  }
+  /** Approve, Save and Drop send the revisions on screen. After a rejection, refresh to show what changed. */
+  async function shownCall(name: "approve" | "drop" | "edit", input: unknown): Promise<Snapshot> {
+    try { return await call(name, input); }
+    catch (error) {
+      try { const fresh = await ctx.call<Snapshot>("snapshot"); if (alive()) { state = fresh; await options.onChanged(); } } catch { /* Keep the action error. */ }
       throw error;
     }
   }
@@ -241,6 +321,15 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
   const lookupKey = () => state?.destination && state.settings.url === state.destination.url ? destinationKey(state.destination) : "";
   let decksFor = "", lookups = 0;
   let visible = options.visible ?? true, lookupDeferred = false;
+  function syncRegenerationPoll(): void {
+    const polling = visible && alive() && (state?.generations?.some(g => g.status === "running") ||
+      state?.cards.some(c => c.regeneration?.status === "queued" || c.regeneration?.status === "running"));
+    if (!polling) { clearTimeout(regenerationTimer); regenerationTimer = undefined; }
+    else if (!regenerationTimer) regenerationTimer = setTimeout(() => {
+      regenerationTimer = undefined;
+      void backgroundRefresh().finally(syncRegenerationPoll);
+    }, 1200);
+  }
   /** Deck names shown for the profile in Anki, or none while that profile isn't the paired one. */
   const knownDecks = () => connection && lookupKey() && connection.profile === state?.destination?.profile ? connection.decks : undefined;
   /** Tag names in that profile, for suggestions and matching the collection's casing. */
@@ -279,8 +368,8 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
     syncDeck(); renderBanner();
   }
 
-  const approvedCards = () => (state?.cards ?? []).filter(c => (c.status === "approved" || c.status === "failed") && c.noteId === undefined);
-  const draftCards = () => (state?.cards ?? []).filter(c => c.status === "draft");
+  const approvedCards = () => (state?.cards ?? []).filter(c => !c.regeneration && (c.status === "approved" || c.status === "failed") && c.noteId === undefined);
+  const draftCards = () => (state?.cards ?? []).filter(c => c.status === "draft" && !c.regeneration);
   const deckName = () => deck.value.trim();
   function tagList(): string[] { return tags.value.split(/\s+/u).filter(Boolean); }
   function syncDeck(): void {
@@ -356,6 +445,9 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
       const fresh = await ctx.call<ExportResult>("exportPackage", { ids: result.ids, deck: result.deck, tags: result.requestTags });
       if (!alive()) return;
       if (fresh.fingerprints.join() !== result.fingerprints.join()) throw new Error("These cards changed after the download. Dismiss this receipt and download again");
+      // An edit or format switch started while the export ran would make the file
+      // differ from the editor (round 1 S3).
+      if (result.ids.some(id => editing.has(id))) { feedback.show("Save or cancel your edits before downloading these cards again.", "error"); return; }
       saveFile(result.fileName, bytes);
     } catch (error) {
       if (!alive()) return;
@@ -370,20 +462,31 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
     const requestTags = validateTags(tagList());
     const result: PackageResult = { ...await ctx.call<ExportResult>("exportPackage", { ids, deck: deckName(), tags: requestTags }), requestTags };
     if (!alive()) return "";
+    // Checked again after the export, in case an edit started while it ran (round 1 S3).
+    if (result.ids.some(id => editing.has(id))) throw new Error("Save or cancel your edits first.");
     const bytes = base64Bytes(result.data);
     saveFile(result.fileName, bytes);
     showDownloaded(result, bytes);
     return "";
   }
+  const earlierCard = (id: string | undefined) => id ? state?.cards.find(c => c.id === id && isEarlierRepeatCard(c)) : undefined;
   async function send(ids: string[]): Promise<string> {
     const blocked = sendBlocker();
     if (blocked) throw new Error(blocked);
     const name = deckName(), sentTags = tags.value, sentTagList = validateTags(tagList());
+    const expectedDestination = state?.destination;
+    const repeatCount = state?.cards.filter(c => ids.includes(c.id) && earlierCard(c.possibleRepeatOf)).length ?? 0;
     // The send uses these values, so they can't change underneath it.
     deck.readOnly = true; tags.readOnly = true;
     let result: SendResult;
-    try { result = await call<SendResult>("send", { ids, deck: name, tags: sentTagList, expectedDestination: state?.destination }); }
-    finally { deck.readOnly = false; tags.readOnly = false; }
+    try {
+      if (repeatCount) {
+        const ok = await confirmDialog(ctx, signal, { title: "Send to Anki", confirm: "Send",
+          body: `${repeatCount} of ${plural(ids.length, "card")} to send ${repeatCount === 1 ? "is a possible repeat" : "are possible repeats"}. You can send them as they are or go back to review them.` });
+        if (!ok || !alive()) return "";
+      }
+      result = await call<SendResult>("send", { ids, deck: name, tags: sentTagList, expectedDestination });
+    } finally { deck.readOnly = false; tags.readOnly = false; }
     if (!alive()) return "";
     if (deckName() === name && result.delivery.added.length) deckTouched = false;
     // Tags typed for this send apply to this send only.
@@ -404,7 +507,7 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
       const ok = await confirmDialog(ctx, signal, { title: "Approve all drafts", confirm: "Approve",
         body: `Check the answers before approving these ${plural(drafts.length, "draft")}. Approving does not send cards to Anki.` });
       if (!ok || !alive()) return;
-      await call("approve", { ids: drafts.map(c => c.id) });
+      await shownCall("approve", { ids: drafts.map(c => c.id), revisions: drafts.map(c => regenerationRevision(c)) });
       return `Approved ${plural(drafts.length, "card")}.`;
     }, true) });
     menuSlot.replaceChildren();
@@ -427,12 +530,12 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
           if (ids.length) await ctx.call("show", { ids });
         }) },
         { key: "drop", label: `Drop all unsent cards (${unsentCount})`, disabled: !unsentCount, onSelect: () => run(async () => {
-          const ids = unsentCards().map(c => c.id);
+          const cards = unsentCards(), ids = cards.map(c => c.id);
           if (!ids.length) return;
           const ok = await confirmDialog(ctx, signal, { title: "Drop all unsent cards", confirm: "Drop cards", destructive: true,
             body: `Drop ${plural(ids.length, "unsent card")}?` });
           if (!ok || !alive()) return;
-          await call("drop", { ids });
+          await shownCall("drop", { ids, revisions: cards.map(c => regenerationRevision(c)) });
           for (const id of ids) { edits.delete(id); editing.delete(id); }
           return `Dropped ${plural(ids.length, "card")}.`;
         }) },
@@ -442,7 +545,8 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
 
   const atShown = (card: Card) => !!state?.destination && card.destination?.url === state.destination.url && card.destination.profile === state.destination.profile;
   const sentCardsHere = () => (state?.cards ?? []).filter(c => c.status === "sent" && atShown(c));
-  const unsentCards = () => (state?.cards ?? []).filter(c => ["draft", "approved", "failed"].includes(c.status) && c.noteId === undefined);
+  // A card being rewritten cannot be dropped until its rewrite is settled.
+  const unsentCards = () => (state?.cards ?? []).filter(c => !c.regeneration && ["draft", "approved", "failed"].includes(c.status) && c.noteId === undefined);
   const hasUnconfirmedSends = () => (state?.cards ?? []).some(c => c.status === "sending");
 
   function openManual(): void {
@@ -451,9 +555,27 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
     const front = textarea("", 3), back = textarea("", 3), extra = textarea("", 2);
     const kind = el("select", undefined, "ab-input ab-select");
     for (const k of CORE_KINDS) { const o = el("option", KIND_NAMES[k]); o.value = k; kind.append(o); }
+    // FI-8: a fact or equation card can be written as a cloze card.
+    const format = el("select", undefined, "ab-input ab-select");
+    for (const [value, label] of [["basic", "Question and answer"], ["cloze", "Cloze"]]) { const o = el("option", label); o.value = value!; format.append(o); }
+    const frontField = field("Front", front), backField = field("Back", back), formatField = field("Format", format);
+    const blankRow = el("div", undefined, "ab-actions");
+    button(ctx, blankRow, dialogScope.signal, { label: "Insert blank", size: "xs", onClick: () => {
+      front.setRangeText(BLANK, front.selectionStart ?? front.value.length, front.selectionEnd ?? front.value.length, "end"); front.focus();
+    } });
+    const syncFormat = () => {
+      if (!isClozeKind(kind.value)) format.value = "basic";
+      formatField.hidden = !isClozeKind(kind.value);
+      const cloze = format.value === "cloze";
+      frontField.querySelector(".ab-label")!.textContent = cloze ? "Text" : "Front";
+      backField.querySelector(".ab-label")!.textContent = cloze ? "Hidden part" : "Back";
+      blankRow.hidden = !cloze;
+    };
+    kind.onchange = syncFormat; format.onchange = syncFormat;
     const err = status();
     const actionsRow = el("div", undefined, "ab-actions ab-dialog-actions");
-    content.append(el("h3", "Write a card", "ab-dialog-heading"), field("Front", front), field("Back", back), field("Extra, optional", extra, "Reason or hint."), field("Card type", kind), err, actionsRow);
+    content.append(el("h3", "Write a card", "ab-dialog-heading"), field("Card type", kind), formatField, frontField, blankRow, backField, field("Extra, optional", extra, "Reason or hint."), err, actionsRow);
+    syncFormat();
     let handle: ReturnType<PluginFrontendContext["ui"]["openDialog"]> | undefined;
     const close = () => { dialogScope.abort(); handle?.dispose(); };
     button(ctx, actionsRow, dialogScope.signal, { label: "Cancel", variant: "ghost", onClick: close });
@@ -463,7 +585,7 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
       busy = true; actions++; syncBar();
       hideSent();
       try {
-        await call("draft", { front: front.value, back: back.value, extra: extra.value, kind: kind.value });
+        await call("draft", { front: front.value, back: back.value, extra: extra.value, kind: kind.value, format: format.value });
         close(); render(); feedback.show("Card added.", "success");
       } catch (error) { err.show(message(error), "error"); }
       finally { busy = false; if (alive()) syncBar(); if (refreshPending && alive()) void backgroundRefresh(); }
@@ -504,14 +626,24 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
       if (card.nodeId) article.dataset.waitingNode = card.nodeId;
     }
     const importedConflict = card.status === "imported" && editing.has(card.id);
-    const editable = importedConflict || (["draft", "approved", "failed"].includes(card.status) && card.noteId === undefined);
-    if (!editable) { edits.delete(card.id); editing.delete(card.id); }
+    const rewriteConflict = !!card.regeneration && editing.has(card.id);
+    // Typed edits stay for copying when another view changes the card. An untouched editor follows the change.
+    if (editing.has(card.id) && !edits.has(card.id)) editBase.set(card.id, regenerationRevision(card));
+    const changedConflict = !importedConflict && !rewriteConflict && editing.has(card.id) && editBase.get(card.id) !== regenerationRevision(card);
+    const editConflict = importedConflict || rewriteConflict || changedConflict;
+    const editable = editConflict || (!card.regeneration && ["draft", "approved", "failed"].includes(card.status) && card.noteId === undefined);
+    if (!editable) { edits.delete(card.id); beforeSwitch.delete(card.id); editing.delete(card.id); }
     const isEditing = editable && editing.has(card.id);
     const values: Fields = (isEditing && edits.get(card.id)) || card;
 
     const head = el("header", undefined, "ab-card-head");
     const title = el("div", undefined, "ab-card-title");
-    title.append(pill(isStoredKind(card.kind) ? KIND_NAMES[card.kind] : card.kind, "info"), el("span", card.nodeName || "Card", "ab-card-idea"));
+    const kindName = isStoredKind(card.kind) ? KIND_NAMES[card.kind] : card.kind;
+    title.append(pill(kindName, "info"));
+    if (values.format === "cloze") title.append(pill("Cloze", "neutral"));
+    const covering = editable ? earlierCard(card.possibleRepeatOf) : undefined;
+    if (covering) title.append(pill("Possible repeat", "warn"));
+    title.append(el("span", card.nodeName || "Card", "ab-card-idea"));
     if (card.sessionName && card.sessionName !== "Manual") title.append(el("span", card.sessionName, "ab-muted ab-card-session"));
     const badge = pill(STATUS[card.status].text, STATUS[card.status].tone);
     head.append(title, badge);
@@ -519,6 +651,8 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
 
     const notices: string[] = [];
     if (importedConflict) notices.push("This card was marked imported in another view. Copy your unsaved edits before cancelling; they cannot be saved to this imported card.");
+    if (rewriteConflict) notices.push("A rewrite was queued in another view. Copy your unsaved edits before cancelling to review the rewrite.");
+    if (changedConflict) notices.push("This card changed in another view. Copy your unsaved edits before cancelling to see the current card.");
     if (card.lastError) notices.push(card.lastError);
     if (card.sourceMissing) notices.push("Source idea wasn't found in this graph snapshot. Check the card before approving.");
     else if (card.sourceChanged) notices.push("Idea changed since this card was written.");
@@ -530,6 +664,8 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
     const inputs: Partial<Record<keyof Fields, HTMLTextAreaElement>> = {};
     const length = el("p", undefined, "ab-muted ab-card-length");
     const handles: Array<ReturnType<PluginFrontendContext["ui"]["mountMarkdown"]>> = [];
+    const cloze = values.format === "cloze";
+    const current = (): Fields => inputs.front ? { front: inputs.front.value, back: inputs.back!.value, extra: inputs.extra!.value, ...(cloze ? { format: "cloze" as const } : {}) } : values;
     const showLength = () => {
       const f = words(inputs.front?.value ?? values.front), b = words(inputs.back?.value ?? values.back);
       length.textContent = [f > 30 ? `Long front: ${f} words. Aim for about 30.` : "", b > 15 ? `Long back: ${b} words. Aim for about 15.` : ""].filter(Boolean).join(" ");
@@ -537,28 +673,42 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
     for (const key of ["front", "back", "extra"] as const) {
       if (key === "extra" && !isEditing && !values.extra.trim()) continue;
       const col = el("section", undefined, "ab-card-field");
-      col.append(el("h4", key === "front" ? "Front" : key === "back" ? "Back" : "Extra", "ab-field-name"));
+      const label = key === "extra" ? "Extra" : cloze ? (key === "front" ? "Text" : "Hidden part") : key === "front" ? "Front" : "Back";
+      col.append(el("h4", label, "ab-field-name"));
       const preview = el("div", undefined, "ab-markdown");
       if (isEditing) {
         const lines = values[key].split("\n").length + Math.ceil(values[key].length / 60);
         const area = textarea(values[key], Math.min(12, Math.max(key === "extra" ? 2 : 3, lines)));
-        area.setAttribute("aria-label", `${key[0].toUpperCase()}${key.slice(1)}`);
+        area.setAttribute("aria-label", label);
         area.dataset.keep = `card-${card.id}-${key}`;
         area.readOnly = saving.has(card.id);
         inputs[key] = area;
         area.oninput = () => {
-          edits.set(card.id, { front: inputs.front!.value, back: inputs.back!.value, extra: inputs.extra!.value });
-          handles[["front", "back", "extra"].indexOf(key)]?.update({ text: area.value });
+          const now = current();
+          edits.set(card.id, now);
+          // A cloze preview of either side depends on both the text and the hidden part.
+          (["front", "back", "extra"] as const).forEach((k, i) => { if (k === key || (cloze && k !== "extra")) handles[i]?.update({ text: previewText(k, now) || " " }); });
           showLength();
         };
         col.append(area);
         preview.classList.add("ab-markdown-preview");
       }
       col.append(preview);
-      handles[["front", "back", "extra"].indexOf(key)] = ctx.ui.mountMarkdown(preview, { text: values[key] || " " }, { signal: s });
+      handles[["front", "back", "extra"].indexOf(key)] = ctx.ui.mountMarkdown(preview, { text: previewText(key, values) || " " }, { signal: s });
       grid.append(col);
     }
-    article.append(grid);
+    const rewrite = card.regeneration;
+    article.append(rewrite?.replacement && !rewriteConflict ? replacementComparison(ctx, s, grid, kindName, rewrite.replacement, previewText) : grid);
+    const replacement = rewrite?.replacement;
+    const repeatMatch = replacement ? earlierCard(replacement.possibleRepeatOf) : covering;
+    if (repeatMatch && !isEditing) {
+      const compare = el("details", undefined, "ab-card-source");
+      const sides = el("div", undefined, "ab-card-fields");
+      sides.append(repeatCardPreview(ctx, replacement ? "Replacement" : "This draft", replacement ?? values, s),
+        repeatCardPreview(ctx, repeatMatch.nodeName || "Earlier card", repeatMatch, s));
+      compare.append(el("summary", replacement ? "Possible repeat: compare replacement with earlier card" : "Compare with earlier card"), sides);
+      article.append(compare);
+    }
     showLength();
     if (isEditing || (editable && length.textContent)) article.append(length);
 
@@ -573,33 +723,64 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
     foot.append(left, right);
     const saved = () => {
       const now = edits.get(card.id);
-      return !now || (now.front === card.front && now.back === card.back && now.extra === card.extra);
+      return !now || (now.front === card.front && now.back === card.back && now.extra === card.extra && now.format === card.format);
     };
-    let primary: ButtonHandle | undefined;
-    const primaryProps = (status: Card["status"]) => status === "draft"
-      ? { label: "Approve", onClick: () => run(async () => { await call("approve", { ids: [card.id] }); }, true) }
-      : { label: status === "failed" ? "Retry send" : "Send this card", onClick: () => run(() => send([card.id])) };
+    let footerActions: ButtonHandle[] | undefined;
+    function renderFooterActions(status: Card["status"]): ButtonHandle[] {
+      const actions: ButtonHandle[] = [];
+      if (status === "draft") actions.push(button(ctx, right, s, { label: "Approve", onClick: () => run(async () => { await shownCall("approve", { ids: [card.id], revisions: [regenerationRevision(card)] }); }, true) }));
+      if (status === "approved") actions.push(button(ctx, right, s, { label: "Approved", variant: "outline", title: "Click to return to Draft", onClick: () => run(async () => { await call("unapprove", { id: card.id }); }, true) }));
+      if (status === "approved" || status === "failed") actions.push(button(ctx, right, s, { label: status === "failed" ? "Retry send" : "Send this card", onClick: () => run(() => send([card.id])) }));
+      return actions;
+    }
     if (editable) {
       if (isEditing) {
-        button(ctx, left, s, { label: "Cancel", disabled: saving.has(card.id), onClick: () => { edits.delete(card.id); editing.delete(card.id); feedback.show(""); render(); } });
-        if (!importedConflict) button(ctx, right, s, { label: "Save", variant: "default", onClick: () => run(async () => {
+        button(ctx, left, s, { label: "Cancel", disabled: saving.has(card.id), onClick: () => { edits.delete(card.id); beforeSwitch.delete(card.id); editing.delete(card.id); feedback.show(""); render(); } });
+        // FI-8: switch an unsent fact or equation draft between basic and cloze. Nothing is saved until Save.
+        const formatControls: ButtonHandle[] = [];
+        if (!editConflict && isClozeKind(card.kind)) {
+          formatControls.push(button(ctx, left, s, { label: cloze ? "Switch to basic" : "Switch to cloze", disabled: saving.has(card.id), onClick: () => {
+            if (saving.has(card.id)) return;
+            const now = current(), target: Fields["format"] = cloze ? undefined : "cloze";
+            const stashed = beforeSwitch.get(card.id);
+            let next: Fields;
+            if (stashed && stashed.format === target) { next = stashed; beforeSwitch.delete(card.id); }
+            else {
+              if (!stashed) beforeSwitch.set(card.id, now);
+              next = { ...(target === "cloze" ? toCloze(now) : toBasic(now)), extra: now.extra, ...(target ? { format: target } : {}) };
+            }
+            edits.set(card.id, next); switches.set(card.id, (switches.get(card.id) ?? 0) + 1); feedback.show(""); render();
+            article.ownerDocument.querySelector<HTMLTextAreaElement>(`[data-keep="card-${card.id}-front"]`)?.focus();
+          } }));
+          if (cloze) formatControls.push(button(ctx, left, s, { label: "Insert blank", disabled: saving.has(card.id), onClick: () => {
+            const area = inputs.front;
+            if (!area || saving.has(card.id)) return;
+            area.setRangeText(BLANK, area.selectionStart ?? area.value.length, area.selectionEnd ?? area.value.length, "end");
+            area.oninput?.(new Event("input"));
+            area.focus();
+          } }));
+        }
+        if (!editConflict) button(ctx, right, s, { label: "Save", variant: "default", onClick: () => run(async () => {
           // Typing during the save would be lost when the editor closes.
           saving.add(card.id);
           for (const area of Object.values(inputs)) if (area) area.readOnly = true;
+          for (const control of formatControls) control.update({ disabled: true });
           try {
             const now = edits.get(card.id) ?? card, changed = !saved();
-            if (changed) await call("edit", { id: card.id, front: now.front, back: now.back, extra: now.extra });
-            edits.delete(card.id); editing.delete(card.id);
+            // Basic edits send what 0.9.0 sent; a cloze card or a switch names its format.
+            if (changed) await shownCall("edit", { id: card.id, revision: editBase.get(card.id), front: now.front, back: now.back, extra: now.extra, ...(now.format || card.format ? { format: now.format ?? "basic" } : {}) });
+            edits.delete(card.id); beforeSwitch.delete(card.id); editing.delete(card.id);
             return card.status === "draft" || !changed ? "" : "Saved as draft. Approve again.";
           } finally {
             saving.delete(card.id);
             for (const area of Object.values(inputs)) if (area) area.readOnly = false;
+            for (const control of formatControls) control.update({ disabled: false });
           }
         }) });
       } else {
-        button(ctx, left, s, { label: "Edit", onClick: () => { if (packageMarkInFlight) return; editing.add(card.id); feedback.show(""); render(); article.ownerDocument.querySelector<HTMLTextAreaElement>(`[data-keep="card-${card.id}-front"]`)?.focus(); } });
-        button(ctx, left, s, { label: "Drop", onClick: () => run(async () => { await call("drop", { ids: [card.id] }); edits.delete(card.id); return "Card dropped."; }) });
-        primary = button(ctx, right, s, primaryProps(card.status));
+        button(ctx, left, s, { label: "Edit", onClick: () => { if (packageMarkInFlight) return; editing.add(card.id); editBase.set(card.id, regenerationRevision(card)); feedback.show(""); render(); article.ownerDocument.querySelector<HTMLTextAreaElement>(`[data-keep="card-${card.id}-front"]`)?.focus(); } });
+        button(ctx, left, s, { label: "Drop", onClick: () => run(() => dropCard(card)) });
+        footerActions = renderFooterActions(card.status);
       }
     } else if (card.status === "imported") {
       if (card.deck) left.append(el("span", card.deck, "ab-muted"));
@@ -608,19 +789,35 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
       if (where) left.append(el("span", where, "ab-muted"));
       if (atShown(card)) button(ctx, right, s, { label: "Show in Anki", onClick: () => run(async () => { await ctx.call("show", { ids: [card.id] }); }) });
     }
-    article.append(foot);
+    if (!rewrite || rewriteConflict) article.append(foot);
+    if (rewrite && !rewriteConflict) article.append(rewriteDecision(ctx, s, rewrite, name => run(async () => {
+      if (name === "rewriteAnyway") {
+        const p = await ctx.call<RewritePreflight>("preflightRewriteAnyway", { id: card.id, requestId: rewrite.requestId });
+        if (!alive() || !(await confirmRewrite("Write anyway", p)) || !alive()) return;
+        await call("rewriteAnyway", { id: card.id, requestId: rewrite.requestId, preflightId: p.preflightId });
+        return;
+      }
+      await call(name, { id: card.id, requestId: rewrite.requestId });
+      if (name === "acceptRegeneration") return "Replacement saved as a draft. Approve it before sending.";
+      if (name === "keepOriginalCard") return "Original kept.";
+    }, true)));
+    else if (editable && !isEditing && card.canRegenerate) article.append(rewriteForm(ctx, s, instruction => run(async () => {
+      const revision = regenerationRevision(card);
+      const p = await ctx.call<RewritePreflight>("preflightRegeneration", { id: card.id, revision, instruction });
+      if (!alive() || !(await confirmRewrite("Queue rewrite", p)) || !alive()) return;
+      await call("regenerateCard", { id: card.id, revision, instruction, preflightId: p.preflightId });
+    }, true)));
     return { article, updateStatus: (status: Card["status"]) => {
       if (card.status === status) return;
       card = { ...card, status };
       article.dataset.status = status;
       badge.textContent = STATUS[status].text;
       badge.dataset.tone = STATUS[status].tone;
-      if (primary) {
-        // The host updates callbacks before React commits labels. Retire this
-        // control without remounting the row or disturbing focus elsewhere.
-        if (primary.root.contains(article.ownerDocument.activeElement)) article.focus({ preventScroll: true });
-        primary.dispose(); primary.root.remove();
-        primary = button(ctx, right, s, primaryProps(status));
+      if (footerActions) {
+        // Retire old callbacks without remounting the row or disturbing focus elsewhere.
+        if (footerActions.some(action => action.root.contains(article.ownerDocument.activeElement))) article.focus({ preventScroll: true });
+        for (const action of footerActions) { action.dispose(); action.root.remove(); }
+        footerActions = renderFooterActions(status);
       }
     } };
   }
@@ -660,7 +857,7 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
       const keepCard = card && list.contains(card) ? card.dataset.cardId : undefined;
       const area = keepCard && active?.tagName === "TEXTAREA" ? active as HTMLTextAreaElement : undefined;
       const keep = area && { key: area.dataset.keep, start: area.selectionStart, end: area.selectionEnd, dir: area.selectionDirection };
-      draw(); syncReceipt?.(); after?.();
+      draw(); syncReceipt?.(); syncRegenerationPoll(); after?.();
       if (keepCard && !active?.isConnected) {
         const row = waitingCard(keepCard);
         const next = keep && [...(row?.querySelectorAll<HTMLTextAreaElement>("textarea[data-keep]") ?? [])].find(a => a.dataset.keep === keep.key);
@@ -676,7 +873,8 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
     const next = cards.map(card => {
       const { status, ...rest } = card;
       const key = JSON.stringify([rest, ["draft", "approved", "failed"].includes(status) && card.noteId === undefined ? "editable" : status,
-        editing.has(card.id), saving.has(card.id)]);
+        editing.has(card.id), saving.has(card.id), switches.get(card.id) ?? 0, earlierCard(card.possibleRepeatOf),
+        earlierCard(card.regeneration?.replacement?.possibleRepeatOf)]);
       return { card, key };
     });
     const keys = new Map(next.map(({ card, key }) => [card.id, key]));
@@ -697,6 +895,49 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
       cursor = row.view.article.nextElementSibling;
     }
   }
+  async function confirmRewrite(title: string, p: RewritePreflight): Promise<boolean> {
+    const body = el("div", undefined, "ab-estimate");
+    const facts = el("dl", undefined, "ab-facts");
+    const cost = p.estimatedCost === null ? "No cost estimate available." : `About $${p.estimatedCost.toFixed(4)}, first attempt`;
+    facts.append(el("dt", "Model"), el("dd", formatPreflightModel(p)), el("dt", "Cost"), el("dd", cost));
+    const keeps = title === "Write anyway" ? "It uses the same model, card types, Cloze setting and Writer notes as the skipped rewrite."
+      : "The rewrite keeps this model and your current card types, Cloze setting and Writer notes, even if you change them while it waits.";
+    body.append(facts, el("p", `${keeps} The original card stays unchanged until you accept a replacement.`, "ab-muted"));
+    return confirmDialog(ctx, signal, { title, confirm: title, body });
+  }
+  async function writeAnyway(ref: EarlierRepeatSkipRef): Promise<string> {
+    const p = await ctx.call<RewritePreflight & { batches: unknown[]; skipped: { reason: string }[] }>("preflightWriteAnyway", ref);
+    if (!alive()) return "";
+    if (p.batches.length !== 1) throw new Error(p.skipped[0]?.reason ?? "This idea cannot fit one writer call.");
+    const cost = p.estimatedCost === null ? "No cost estimate available." : `Estimated first-attempt cost: $${p.estimatedCost.toFixed(4)}.`;
+    const ok = await confirmDialog(ctx, signal, { title: "Write anyway", confirm: "Write anyway",
+      body: `Try writing one card for this idea using ${formatPreflightModel(p)}. ${cost} The model gets the idea, its writing context, and any earlier card candidates that fit. It can still flag repeats and apply the other writing rules.` });
+    if (!ok || !alive()) return "";
+    await call("generate", { preflightId: p.preflightId });
+    return "Writing one card for this idea…";
+  }
+  function renderRepeatSkips(): void {
+    const generations = state?.generations ?? [];
+    const running = generations.some(g => g.status === "running");
+    const entries = earlierRepeatSkips(generations, state?.cards ?? []).map(skip => ({ ...skip, live: earlierCard(skip.covering.id) }));
+    const key = JSON.stringify([entries, running]);
+    if (key === repeatSkipsKey) return;
+    repeatSkipsKey = key;
+    const s = repeatScope.reset();
+    repeatSkips.replaceChildren(); repeatSkips.hidden = !entries.length;
+    for (const { ref, name, reason, covering, live } of entries) {
+      const row = el("article", undefined, "ab-card");
+      const title = el("header", undefined, "ab-card-head");
+      title.append(el("strong", name), pill("Not drafted", "neutral"));
+      const current = live && live.front === covering.front && live.back === covering.back && live.format === covering.format;
+      row.append(title, el("p", current ? reason || "An earlier card covers this recall task." : "The writer skipped this idea, but the earlier card changed or is no longer available."),
+        repeatCardPreview(ctx, current ? live.nodeName || "Covering card" : "Earlier card at write time (since changed or unavailable)", covering, s));
+      const actions = el("div", undefined, "ab-card-foot");
+      button(ctx, actions, s, { label: "Write anyway", disabled: running, onClick: () => run(() => writeAnyway(ref)) });
+      button(ctx, actions, s, { label: "Dismiss", onClick: () => run(async () => { await call("dismissRepeatSkip", ref); return "Dismissed the skipped idea."; }) });
+      row.append(actions); repeatSkips.append(row);
+    }
+  }
   function draw(): void {
     renderBanner();
     if (!state) {
@@ -708,6 +949,7 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
     if (!deckTouched) deck.value = state.settings.lastDeck;
     renderBar();
     syncDeck();
+    renderRepeatSkips();
     const waiting = state.cards.filter(c => c.status !== "sent" && (c.status !== "imported" || editing.has(c.id)) && c.status !== "dropped");
     reconcileWaiting(waiting);
     if (!waiting.length) {
@@ -738,6 +980,7 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
     refresh: backgroundRefresh,
     setVisible: next => {
       visible = next;
+      syncRegenerationPoll();
       if (visible && lookupDeferred) void loadDecks();
     },
     showWaiting: async nodeId => {
@@ -751,6 +994,6 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
       await backgroundRefresh();
       if (alive() && !focus()) feedback.show("No cards waiting for this idea.");
     },
-    dispose: () => { disposed = true; options.peers.delete(refreshFromPeer); unsubscribe(); for (const row of rows.values()) row.scope.dispose(); historyScope.dispose(); barScope.dispose(); bannerScope.dispose(); sentScope.dispose(); },
+    dispose: () => { disposed = true; clearTimeout(regenerationTimer); options.peers.delete(refreshFromPeer); unsubscribe(); for (const row of rows.values()) row.scope.dispose(); historyScope.dispose(); barScope.dispose(); bannerScope.dispose(); sentScope.dispose(); repeatScope.dispose(); },
   };
 }

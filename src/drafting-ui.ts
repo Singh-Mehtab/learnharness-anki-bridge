@@ -1,20 +1,30 @@
 import type { PluginFrontendContext } from "../sdk/index.d.ts";
-import type { Generation, GenerationSettings } from "./generation/types.ts";
+import { activeCloze, skipSummary } from "./generation/types.ts";
+import type { ClozeSetting, Generation, GenerationSettings } from "./generation/types.ts";
 import { FLAGGED_CARD_CAP, SETTINGS_KINDS, WRITE_KINDS } from "./writer/types.ts";
 import { exampleCard, KIND_HELP, KIND_NAMES } from "./kinds-ui.ts";
 import { CoveragePicker } from "./coverage-ui.ts";
-import type { CoverageRow, CoverageView } from "./coverage-ui.ts";
+import type { CoverageFlag, CoverageRow, CoverageView } from "./coverage-ui.ts";
 import { button, confirmDialog, el, plural, status } from "./ui.ts";
 import type { ButtonHandle } from "./ui.ts";
 import type { Peers } from "./settings-ui.ts";
 
+const CLOZE_STOPS: { value: ClozeSetting; label: string; help: string }[] = [
+  { value: "off", label: "Off", help: "Every card is a question and answer." },
+  { value: "auto", label: "Writer chooses", help: "Use cloze when the blank makes the question clearer." },
+  { value: "prefer", label: "Prefer cloze", help: "Prefer cloze for Fact and Equation cards." },
+];
+
 interface DraftingSnapshot { generationSettings: GenerationSettings; generations: Generation[] }
 interface Preflight {
   preflightId: string; nodeCount: number; maximumCards: number; inputTokens: number; outputTokens: number;
-  estimatedCost: number | null; model: { provider: string; id: string; thinkingLevel?: string }; modelName?: string; followsCheapSlot?: boolean;
+  estimatedCost: number | null; model: { provider: string; id: string; thinkingLevel?: string }; modelName?: string; followsStrongSlot?: boolean;
   batches: Array<{ nodeIds: string[] }>; skipped: Array<{ nodeId: string; reason: string }>;
+  skippedFlagRequests?: Array<{ count: number; reason: string }>;
+  earlierRepeatCandidateCount?: number;
+  settings?: { writerNotes?: string };
 }
-interface SessionFlowNodes { session: { id: string; title: string; exists: boolean }; nodes: CoverageRow[]; missing?: CoverageRow[]; cardsPerNode: number; paired: boolean; pairingWarning?: boolean }
+type SessionFlowNodes = Omit<CoverageView, "flags"> & { flags: CoverageFlag[] };
 export { KIND_NAMES } from "./kinds-ui.ts";
 
 /** Provider errors often arrive as raw JSON; show the message and status only. */
@@ -47,6 +57,45 @@ export function mountDrafting(ctx: PluginFrontendContext, ideasHost: HTMLElement
   writeHost.append(settingsRow, kindHelp, writeBar, feedback, activity);
   let disposed = false, state: DraftingSnapshot | undefined, scope: Scope;
   let nodes: CoverageRow[] = [];
+  let modelLevels: string[] | undefined;
+  // The Cloze slider is built once. Rebuilding it on every redraw would drop a drag in progress.
+  const clozeField = el("div", undefined, "ab-field ab-field-inline ab-write-cloze");
+  const range = el("input", undefined, "ab-range");
+  range.type = "range"; range.min = "0"; range.max = "2"; range.step = "1";
+  range.setAttribute("aria-label", "Cloze cards");
+  const stops = el("div", undefined, "ab-range-stops");
+  stops.setAttribute("aria-hidden", "true");
+  for (const stop of CLOZE_STOPS) stops.append(el("span", stop.label));
+  const clozeHelp = el("span", undefined, "ab-muted ab-hint");
+  clozeField.append(el("span", "Cloze cards", "ab-label"), range, stops, clozeHelp);
+  clozeField.hidden = true;
+  settingsRow.append(clozeField);
+  const showStop = (index: number) => {
+    const stop = CLOZE_STOPS[index]!;
+    range.value = String(index);
+    range.setAttribute("aria-valuetext", stop.label);
+    clozeHelp.textContent = stop.help;
+    stops.querySelectorAll("span").forEach((span, i) => { span.dataset.selected = String(i === index); });
+  };
+  const savedCloze = () => state?.generationSettings ? activeCloze(state.generationSettings) : undefined;
+  // A drag in progress is newer than any saved value; don't move the thumb under it.
+  let dragging = false;
+  const syncCloze = () => {
+    const index = CLOZE_STOPS.findIndex(stop => stop.value === savedCloze());
+    if (!dragging && index >= 0) showStop(index);
+  };
+  range.oninput = () => { dragging = true; showStop(Number(range.value)); };
+  range.onblur = () => { dragging = false; };
+  range.onchange = () => {
+    dragging = false;
+    const { value } = CLOZE_STOPS[Number(range.value)]!;
+    invalidate();
+    void run(async () => {
+      if (value === savedCloze()) return;
+      try { await snapshot("generationSettings", { cloze: value }); }
+      finally { syncCloze(); }
+    }, false);
+  };
   let coverageRequest = 0, choiceRevision = 0;
   let widgets: Array<{ dispose(): void }> = [], activityWidgets: Array<{ dispose(): void }> = [];
   let loading = false, examplesOpen = false;
@@ -57,8 +106,9 @@ export function mountDrafting(ctx: PluginFrontendContext, ideasHost: HTMLElement
   const invalidate = () => { revision++; };
   const alive = () => !disposed && !signal.aborted && !ctx.signal.aborted;
   const picker = new CoveragePicker({
-    ctx, signal, reviewWaiting, defaults: false,
+    ctx, signal, reviewWaiting,
     empty: () => loading ? "Loading ideas…" : scope ? "No ideas yet." : "No ideas yet. Teach a session first.",
+    wholeGraph: () => !scope,
     changed: source => { if (source === "user") choiceRevision++; invalidate(); syncWrite(); },
     mutate: (name, node) => { invalidate(); void run(async () => {
       try { await ctx.call(name, { nodeId: node.id, statementHash: node.statementHash }); }
@@ -83,7 +133,7 @@ export function mountDrafting(ctx: PluginFrontendContext, ideasHost: HTMLElement
       let view: CoverageView;
       if (wanted) {
         const flow = await ctx.call<SessionFlowNodes>("sessionFlow", { sessionId: wanted.sessionId });
-        view = { nodes: flow.nodes, missing: flow.missing, cardsPerNode: flow.cardsPerNode, paired: flow.paired, pairingWarning: flow.pairingWarning ?? false };
+        view = { nodes: flow.nodes, missing: flow.missing, flags: flow.flags, cardsPerNode: flow.cardsPerNode, paired: flow.paired, pairingWarning: flow.pairingWarning ?? false };
       } else view = await ctx.call<CoverageView>("coverageContext");
       if (!alive() || request !== coverageRequest || wanted !== scope) return;
       nodes = (view.nodes ?? []).map(n => ({ ...n, cards: n.cards ?? { waiting: 0, sent: 0, sentElsewhere: 0 } }));
@@ -115,6 +165,14 @@ export function mountDrafting(ctx: PluginFrontendContext, ideasHost: HTMLElement
   }
   async function snapshot(name = "generationStatus", input?: unknown): Promise<void> {
     const next = await ctx.call<DraftingSnapshot>(name, input);
+    if (!alive()) return;
+    const pin = next.generationSettings?.model;
+    const previous = state?.generationSettings?.model;
+    if (!pin) modelLevels = undefined;
+    else if (name === "generationStatus" || pin.provider !== previous?.provider || pin.id !== previous?.id) {
+      try { modelLevels = await ctx.call<string[]>("writerModelLevels", { provider: pin.provider, id: pin.id }); }
+      catch { modelLevels = undefined; }
+    }
     if (alive()) state = next;
   }
   function schedule(): void {
@@ -161,24 +219,34 @@ export function mountDrafting(ctx: PluginFrontendContext, ideasHost: HTMLElement
     const body = el("div", undefined, "ab-estimate");
     const facts = el("dl", undefined, "ab-facts");
     const fact = (term: string, value: string) => { facts.append(el("dt", term), el("dd", value)); };
-    const sent = p.batches.reduce((n, b) => n + b.nodeIds.length, 0);
+    const sent = new Set(p.batches.flatMap(b => b.nodeIds)).size;
     fact("Ideas", sent === p.nodeCount ? String(sent) : `${sent} of ${p.nodeCount} selected`);
     fact("Cards", `Up to ${p.maximumCards}`);
-    fact("Model", `${p.modelName ?? p.model.id}${p.model.thinkingLevel ? `, ${p.model.thinkingLevel} thinking` : ""}${p.followsCheapSlot ? " (cheap model)" : ""}`);
+    fact("Model", `${p.modelName ?? p.model.id}${p.model.thinkingLevel ? `, ${p.model.thinkingLevel} reasoning` : ""}${p.followsStrongSlot ? " (strong model)" : ""}`);
     fact("Model calls", `${p.batches.length}, up to ${p.batches.length * 3} with fixes`);
     fact("Cost", p.estimatedCost === null ? "No estimate" : `About $${p.estimatedCost.toFixed(4)}, first attempt`);
-    fact("Sent to the model", "Ideas, linked ideas, excerpts from source session messages, flag notes, and existing cards for these ideas");
+    const modelInput = `Ideas, linked ideas, excerpts from source session messages, flag notes, ${p.settings?.writerNotes ? "existing cards for these ideas, and your writer notes" : "and existing cards for these ideas"}`;
+    const earlierCards = p.earlierRepeatCandidateCount ? ". Up to three earlier bridge cards per idea across decks, as space allows" : "";
+    fact("Sent to the model", p.batches.length > 1
+      ? `${modelInput}${earlierCards}. Later requests may also get a limited set of earlier drafts from this run, including local edits.`
+      : `${modelInput}${earlierCards}`);
     body.append(facts);
     if (p.skipped.length) {
       const skipped = el("ul", undefined, "ab-skipped");
       for (const skip of p.skipped) skipped.append(el("li", `${name(skip.nodeId)}: ${skip.reason}`));
       body.append(el("p", `${plural(p.skipped.length, "idea")} skipped:`, "ab-muted"), skipped);
     }
+    const flagSkipCounts = new Map<string, number>();
+    for (const { count, reason } of p.skippedFlagRequests ?? []) {
+      flagSkipCounts.set(reason, (flagSkipCounts.get(reason) ?? 0) + count);
+    }
+    const flagSkips = [...flagSkipCounts].map(([reason, count]) => `${plural(count, "flag request")} skipped. ${reason}`);
+    for (const skip of flagSkips) body.append(el("p", skip, "ab-muted"));
     body.append(el("p", "Safe to leave this page.", "ab-muted"));
     if (!p.batches.length) {
       const reasons = p.skipped.slice(0, 3).map(skip => `${name(skip.nodeId)}: ${skip.reason}`);
       if (p.skipped.length > 3) reasons.push(`and ${plural(p.skipped.length - 3, "more idea")}.`);
-      throw new Error(["No ideas can be carded.", ...reasons].join(" "));
+      throw new Error(["No ideas can be carded.", ...flagSkips, ...reasons].join(" "));
     }
     const ok = await confirmDialog(ctx, signal, { title: "Write cards", body, confirm: "Start writing" });
     if (!ok || !alive()) return;
@@ -257,9 +325,14 @@ export function mountDrafting(ctx: PluginFrontendContext, ideasHost: HTMLElement
         }, false) }));
         if (!pendingResult) activityWidgets.push(button(ctx, actions, signal, { label: "Dismiss", onClick: () => run(async () => {
           await snapshot("dismissGeneration", { id: generation.id });
+          // Hiding a batch also hides its repeat skips in Review.
+          await onCardsChanged();
         }, false) }));
       }
-      const skipped = [...generation.skipped, ...applied.flatMap(t => (t.result?.targets ?? []).filter(x => x.skipReason).map(x => ({ nodeId: x.nodeId, reason: x.skipReason! })))];
+      const skipped = [...generation.skipped, ...applied.flatMap(t => (t.result?.targets ?? []).flatMap(x => {
+        const reason = skipSummary(x);
+        return reason ? [{ nodeId: x.nodeId, reason }] : [];
+      }))];
       if (skipped.length && generation.status !== "running") {
         const details = el("details", undefined, "ab-progress-skips");
         details.append(el("summary", `${plural(skipped.length, "idea")} skipped`));
@@ -273,32 +346,65 @@ export function mountDrafting(ctx: PluginFrontendContext, ideasHost: HTMLElement
 
   function render(): void {
     if (!alive()) return;
-    disposeWidgets(); settingsRow.replaceChildren(); writeBar.replaceChildren(); kindHelp.replaceChildren();
+    disposeWidgets(); writeBar.replaceChildren(); kindHelp.replaceChildren();
+    // The Cloze slider stays mounted so a redraw can't end a drag in progress.
+    for (const child of [...settingsRow.children]) if (child !== clozeField) child.remove();
     writeButton = undefined;
     if (!state?.generationSettings) {
+      clozeField.hidden = true;
       widgets.push(button(ctx, writeBar, signal, { label: "Load", onClick: () => run(load) }));
       renderActivity(); return;
     }
     const settings = state.generationSettings;
-    // One optional picker (#39). Blank (null) follows the host's cheap slot, like core Flashcards.
+    // One optional picker (#39). Blank (null) follows the host's strong slot.
     const modelField = el("div", undefined, "ab-field ab-field-inline ab-model-field");
     const modelBox = el("div", undefined, "ab-model"), modelRow = el("div", undefined, "ab-model-row");
+    const pin = settings.model;
     modelRow.append(modelBox);
     modelField.append(el("span", "Model to write cards", "ab-label"), modelRow);
     try {
-      widgets.push(ctx.ui.mountModelPicker(modelBox, { value: settings.model ?? undefined, onChange: value => {
-        invalidate();
-        return run(async () => { await snapshot("generationSettings", { model: { provider: value.provider, id: value.id } }); });
+      widgets.push(ctx.ui.mountModelPicker(modelBox, { value: pin ? { provider: pin.provider, id: pin.id } : undefined, onChange: value => {
+        if (value.provider !== pin?.provider || value.id !== pin.id) invalidate();
+        return run(async () => {
+          // Compare with the saved model when this runs: a Clear queued first must not swallow the pick.
+          const now = state?.generationSettings?.model;
+          if (value.provider === now?.provider && value.id === now.id) return;
+          await snapshot("generationSettings", { model: { provider: value.provider, id: value.id } });
+        });
       } }, { signal }));
     } catch {
-      modelBox.textContent = settings.model ? "Model picker unavailable. Saved choice still applies." : "Model picker unavailable. Using the cheap model.";
+      modelBox.textContent = settings.model ? "Model picker unavailable. Saved choice still applies." : "Model picker unavailable. Using the strong model.";
     }
     // The host picker has no empty choice, so Clear is how a chosen model goes back to blank.
-    if (settings.model) widgets.push(button(ctx, modelRow, signal, { label: "Clear", variant: "ghost", size: "sm", title: "Use the cheap model", onClick: () => {
+    if (settings.model) widgets.push(button(ctx, modelRow, signal, { label: "Clear", variant: "ghost", size: "sm", title: "Use the strong model", onClick: () => {
       invalidate();
       return run(async () => { await snapshot("generationSettings", { model: null }); });
     } }));
-    modelField.append(el("span", "Blank uses the cheap model.", "ab-muted ab-hint"));
+    if (!pin) modelField.append(el("span", "Blank uses the strong model and its reasoning level.", "ab-muted ab-hint"));
+    const levelField = el("label", undefined, "ab-field ab-field-inline");
+    if (pin && (modelLevels?.length || pin.thinkingLevel !== undefined)) {
+      const level = el("select", undefined, "ab-input ab-select");
+      const option = (value: string, text: string) => { const item = el("option", text); item.value = value; level.append(item); return item; };
+      option("", "Model default");
+      for (const value of modelLevels ?? []) option(value, value);
+      if (pin.thinkingLevel !== undefined && !modelLevels?.includes(pin.thinkingLevel)) option(pin.thinkingLevel, `${pin.thinkingLevel} (saved)`).disabled = true;
+      level.value = pin.thinkingLevel ?? "";
+      level.onchange = () => {
+        const value = level.value;
+        invalidate();
+        void run(async () => {
+          try { await snapshot("generationSettings", { model: { provider: pin.provider, id: pin.id, ...(value ? { thinkingLevel: value } : {}) } }); }
+          catch (error) { level.value = pin.thinkingLevel ?? ""; throw error; }
+        }, true, () => {
+          // A Clear or model change queued first wins; don't restore this model.
+          const now = state?.generationSettings?.model;
+          return now?.provider === pin.provider && now.id === pin.id;
+        });
+      };
+      levelField.append(el("span", "Reasoning level", "ab-label"), level);
+    } else if (pin && modelLevels === undefined) {
+      modelField.append(el("span", "Reasoning levels unavailable.", "ab-muted ab-hint"));
+    }
 
     // Write shows the common types (#38). Apply and Contrast are switched on in Settings.
     const kindsField = el("div", undefined, "ab-field ab-field-inline ab-kinds");
@@ -335,7 +441,10 @@ export function mountDrafting(ctx: PluginFrontendContext, ideasHost: HTMLElement
     cap.onchange = () => { invalidate(); void run(async () => { await snapshot("generationSettings", { cardsPerNode: Number(cap.value) }); }); };
     capField.append(el("span", "Most cards per idea", "ab-label"), cap);
     capField.title = `Flagged ideas can get up to ${FLAGGED_CARD_CAP} cards.`;
-    settingsRow.append(modelField, kindsField, capField);
+    settingsRow.insertBefore(modelField, clozeField);
+    if (levelField.childElementCount) settingsRow.insertBefore(levelField, clozeField);
+    settingsRow.insertBefore(kindsField, clozeField); settingsRow.insertBefore(capField, clozeField);
+    clozeField.hidden = false; syncCloze();
 
     const help = el("div", undefined, "ab-kind-lines");
     for (const kind of WRITE_KINDS) { const line = el("span"); line.append(el("strong", KIND_NAMES[kind]), ` ${KIND_HELP[kind].replace(/\.$/, "")}.`); help.append(line); }
@@ -349,8 +458,12 @@ export function mountDrafting(ctx: PluginFrontendContext, ideasHost: HTMLElement
 
     writeButton = button(ctx, writeBar, signal, { label: "Write cards", variant: "default", onClick: () => run(async () => {
       if (!picker.ids.length) throw new Error("Select an idea first.");
-      const ids = picker.ids, backfill = picker.backfillNodeIds;
-      await estimateAndStart(() => ctx.call<Preflight>("preflight", { nodeIds: ids, backfillNodeIds: backfill }));
+      const input = {
+        nodeIds: picker.ids, backfillNodeIds: picker.backfillNodeIds,
+        // The whole graph sends flag scopes only when the learner included a request.
+        ...((scope || picker.flagScopes.length) && { flagScopes: picker.flagScopes, independentNodeIds: picker.independentNodeIds }),
+      };
+      await estimateAndStart(() => ctx.call<Preflight>("preflight", input));
     }, false) });
     widgets.push(writeButton);
     renderActivity();
@@ -363,7 +476,6 @@ export function mountDrafting(ctx: PluginFrontendContext, ideasHost: HTMLElement
     setScope: (next, select) => {
       invalidate();
       scope = next;
-      picker.setDefaults(!!next);
       const at = ++choiceRevision;
       coverageRequest++;
       loading = true;

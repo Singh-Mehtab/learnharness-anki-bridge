@@ -9,10 +9,11 @@ export interface FakeReview { id: number; ease: number; type: number }
 export interface FakeCard { cardId: number; lapses?: number; reps?: number; queue?: number; deckName?: string; reviews?: FakeReview[]; note?: number }
 export interface FakeNote { noteId: number; lhId: string; modelName?: string; tags?: string[]; cards: FakeCard[]; profile?: string }
 
-export async function fakeAnkiConnect(options: { profile?: string | null; notes?: FakeNote[]; strictReviews?: boolean } = {}) {
+export async function fakeAnkiConnect(options: { profile?: string | null; notes?: FakeNote[]; strictReviews?: boolean; deliveryLookup?: boolean } = {}) {
   const state = {
     profile: (options.profile === undefined ? 'Throwaway' : options.profile) as string | null,
     notes: options.notes ?? [],
+    models: new Map<string, { type: 0 | 1; css: string }>([['LearnHarness Basic', { type: 0, css: '' }], ['LearnHarness Cloze', { type: 1, css: '' }], ['Basic', { type: 0, css: '' }]]),
     /** Errors to return once per action, then cleared. */
     errorsOnce: new Map<string, string>(),
     /** Errors to return for every call to an action. */
@@ -33,7 +34,9 @@ export async function fakeAnkiConnect(options: { profile?: string | null; notes?
     state.requests.push({ action, params });
     if (state.delay) await new Promise(r => setTimeout(r, state.delay));
     let result: unknown = null, error: string | null = null;
-    if (!REVIEW_READ_ACTIONS.has(action)) { state.forbidden.push(action); error = 'unsupported action'; }
+    if (action === 'findNotes' && options.deliveryLookup) {
+      result = state.notes.filter(n => (!n.profile || n.profile === state.profile) && params.query === `"LH_ID:${n.lhId}"`).map(n => n.noteId);
+    } else if (!REVIEW_READ_ACTIONS.has(action)) { state.forbidden.push(action); error = 'unsupported action'; }
     else if (action === 'version') result = 6;
     else if (action === 'getActiveProfile') result = state.profile;
     else if (action === 'notesInfo') {
@@ -44,6 +47,11 @@ export async function fakeAnkiConnect(options: { profile?: string | null; notes?
         return { noteId: n.noteId, profile: n.profile ?? state.profile, modelName: n.modelName ?? 'LearnHarness Basic', tags: n.tags ?? [],
           fields: { Front: { value: 'front', order: 0 }, LH_ID: { value: n.lhId, order: 4 } }, cards: n.cards.map(c => c.cardId), mod: 1 };
       });
+    } else if (action === 'findModelsByName') {
+      const names = params.modelNames as string[];
+      const missing = names.find(name => !state.models.has(name));
+      if (missing !== undefined) error = `model was not found: ${missing}`;
+      else result = names.map(name => ({ name, ...state.models.get(name)! }));
     } else if (action === 'cardsInfo') {
       result = (params.cards as number[]).map(id => {
         const found = cardById(id);

@@ -11,6 +11,7 @@ import { StateStore } from '../src/anki/state.ts';
 import type { State } from '../src/anki/state.ts';
 import { DeliveryService } from '../src/anki/delivery.ts';
 import type { PublicSnapshot, SendResult } from '../src/anki/delivery.ts';
+import { shown, shownRevision } from './shown-revisions.ts';
 
 interface Note { noteId: number; fields: Record<string, string>; deckName: string; modelName: string; tags: string[] }
 async function fixture() {
@@ -18,6 +19,7 @@ async function fixture() {
   let profile: string | null = 'Throwaway';
   let fields: string[] = [];
   let css = '';
+  let templates: Record<string, { Front: string; Back: string }> = { 'Card 1': { Front: '{{Front}}', Back: '{{Back}}' } };
   let nextId = 100;
   let failFront = '';
   let dropAfterAdd = false;
@@ -41,8 +43,9 @@ async function fixture() {
       else if (action === 'deckNames') { if (deckGate) await deckGate; result = ['Default']; }
       else if (action === 'modelNames') result = fields.length ? ['LearnHarness Basic'] : [];
       else if (action === 'modelFieldNames') result = fields;
+      else if (action === 'findModelsByName') result = params.modelNames.map((name: string) => ({ name, type: 0, css }));
       else if (action === 'modelStyling') result = { css };
-      else if (action === 'modelTemplates') result = { 'Card 1': { Front: '{{Front}}', Back: '{{Back}}' } };
+      else if (action === 'modelTemplates') result = templates;
       else if (action === 'createModel') { fields = [...params.inOrderFields]; css = params.css; result = { id: 1, name: 'LearnHarness Basic' }; }
       else if (action === 'modelFieldAdd') { fields.push(params.fieldName); }
       else if (action === 'createDeck') result = 1;
@@ -60,7 +63,7 @@ async function fixture() {
         finishAdd();
         if (switchAfterAdd) profile = 'Different';
         if (dropAfterAdd) { dropAfterAdd = false; res.destroy(); return; }
-      } else if (action === 'notesInfo') result = notes.filter(n => params.notes.includes(n.noteId)).map(n => ({ noteId: n.noteId, fields: n.fields, tags: n.tags, modelName: n.modelName, cards: [n.noteId + 1000] }));
+      } else if (action === 'notesInfo') result = notes.filter(n => params.notes.includes(n.noteId)).map(n => ({ noteId: n.noteId, fields: Object.fromEntries(Object.entries(n.fields).map(([k, value], order) => [k, { value, order }])), tags: n.tags, modelName: n.modelName, cards: [n.noteId + 1000] }));
       else if (action === 'guiBrowse') result = notes.filter(n => params.query.includes(`"LH_ID:${n.fields.LH_ID}"`)).map(n => n.noteId + 1000);
       else if (['updateModelStyling', 'updateModelTemplates'].includes(action)) result = null;
       else throw new Error('Unexpected API action: ' + action);
@@ -79,14 +82,33 @@ async function fixture() {
     return result.cards.at(-1)!.id;
   };
   const pair = () => service.command('pair', { confirmed: true });
-  const approve = (ids: string[]) => service.command('approve', { ids });
+  const approve = (ids: string[]) => service.command('approve', shown(service.snapshot().cards, ids));
   const send = (ids: string[], deck = 'Scratch::New', tags?: string[]) => service.command('send', { ids, deck, tags, expectedDestination: service.snapshot().destination }) as Promise<SendResult>;
   const reopen = async () => { await service.close(); store = await StateStore.open(directory); service = new DeliveryService(store); await service.activate(); };
   const close = async () => { await service.close(); server.closeAllConnections(); await new Promise<void>((resolve, reject) => server.close(e => e ? reject(e) : resolve())); await rm(directory, { recursive: true, force: true }); };
   return { directory, url, calls, notes, errors, snap, draft, pair, approve, send, reopen, close, addEntered, addCompleted, get service() { return service; }, get store() { return store; },
-    setProfile: (v: string | null) => { profile = v; }, setFields: (v: string[]) => { fields = v; }, setCss: (v: string) => { css = v; },
+    setProfile: (v: string | null) => { profile = v; }, setFields: (v: string[]) => { fields = v; }, setCss: (v: string) => { css = v; }, setTemplates: (v: typeof templates) => { templates = v; },
     failFront: (v: string) => { failFront = v; }, dropAfterAdd: () => { dropAfterAdd = true; }, switchAfterAdd: () => { switchAfterAdd = true; }, gate: (v: Promise<void>) => { addGate = v; }, gateDecks: (v: Promise<void>) => { deckGate = v; }, gateVersion: (v: Promise<void>) => { versionGate = v; } };
 }
+
+test('returning an approved card to Draft preserves its content and requires approval before sending', async () => {
+  const f = await fixture();
+  try {
+    const id = await f.draft();
+    await assert.rejects(f.service.command('unapprove', { id }), /Only approved, unsent/);
+    await f.approve([id]);
+    const approved = f.snap().cards[0];
+    await f.service.command('unapprove', { id });
+    await f.reopen();
+    assert.deepEqual(f.snap().cards[0], { ...approved, status: 'draft' });
+    assert.equal(f.calls.length, 0);
+    await f.pair();
+    await assert.rejects(f.send([id]), /Approve every selected draft/);
+    await f.approve([id]);
+    await f.send([id]);
+    await assert.rejects(f.service.command('unapprove', { id }), /Only approved, unsent/);
+  } finally { await f.close(); }
+});
 
 test('mark imported and undo are atomic, offline, and reject later edits and sends', async () => {
   const { packageFingerprint } = await import('../src/anki/apkg.ts');
@@ -173,7 +195,7 @@ test('a stale package cannot mark an edited and reapproved card imported', async
     const a = await f.draft('First?'), b = await f.draft('Second?');
     await f.approve([a, b]);
     const result = await exportPackage(f.store.snapshot(), { ids: [a, b], deck: 'Deck' });
-    await f.service.command('edit', { id: b, front: 'Changed?', back: 'Answer', extra: '' });
+    await f.service.command('edit', { id: b, revision: shownRevision(f.snap().cards, b), front: 'Changed?', back: 'Answer', extra: '' });
     await f.approve([b]);
     const before = f.store.snapshot();
     await assert.rejects(f.service.command('markImported', { ids: result.ids, deck: result.deck, fingerprints: result.fingerprints }), /changed since/);
@@ -272,7 +294,7 @@ test('a profile change during addNote leaves sending and stops subsequent cards'
   const f = await fixture();
   try {
     await f.pair(); const a = await f.draft(), b = await f.draft('Another front'); await f.approve([a, b]); f.switchAfterAdd();
-    await assert.rejects(f.send([a, b]), /Anki has a different profile open\. Open "Throwaway"/);
+    await assert.rejects(f.send([a, b]), /Anki has a different profile open\. Open "Throwaway".* The batch of 2 cards stopped: 0 sent, 1 unconfirmed, 1 not sent\. Use Check unconfirmed sends before retrying\.$/);
     assert.equal(f.notes.length, 1); assert.deepEqual(f.snap().cards.map(c => c.status), ['sending', 'approved']);
     f.setProfile('Throwaway'); await f.service.command('reconcile'); assert.equal(f.snap().cards[0].status, 'sent');
   } finally { await f.close(); }
@@ -289,6 +311,18 @@ test('note fields and ownership are checked on every send, never silently repair
     const c = await f.draft('Third prompt'); await f.approve([c]); f.setCss('user model');
     await assert.rejects(f.send([c]), /own|marker|Anki Bridge|LearnHarness/i); assert.equal(f.notes.length, 2);
     await assert.rejects(f.service.command('updateStyling', {}), /Confirm/);
+  } finally { await f.close(); }
+});
+
+test('a send refuses a note type with an extra template, so Anki cannot add an unreviewed reverse card', async () => {
+  const f = await fixture();
+  try {
+    await f.pair(); const a = await f.draft(); await f.approve([a]); await f.send([a]);
+    const b = await f.draft('New prompt'); await f.approve([b]);
+    f.setTemplates({ 'Card 1': { Front: '{{Front}}', Back: '{{Back}}' }, 'Card 2': { Front: '{{Back}}', Back: '{{Front}}' } });
+    await assert.rejects(f.send([b]), /exactly one template named "Card 1" before cards can be sent/);
+    assert.equal(f.notes.length, 1);
+    assert.equal(f.snap().cards.find(c => c.id === b)!.status, 'approved');
   } finally { await f.close(); }
 });
 
@@ -324,7 +358,7 @@ test('edit errors distinguish unconfirmed, confirmed and dropped cards', async (
     await f.pair();
     const id = await f.draft(); await f.approve([id]);
     const dropped = await f.draft('Another front');
-    await f.service.command('drop', { ids: [dropped] });
+    await f.service.command('drop', shown(f.snap().cards, [dropped]));
     const edit = (id: string) => f.service.command('edit', { id, front: 'Overwrite', back: 'New answer' });
     await assert.rejects(edit(dropped), { message: 'Dropped cards cannot be edited.' });
 
@@ -342,7 +376,7 @@ test('editing invalidates approval and API key is not exposed in snapshots', asy
     await f.service.command('settings', { apiKey: 'private-test-key' });
     assert.equal(f.snap().settings.hasApiKey, true); assert(!JSON.stringify(f.snap()).includes('private-test-key'));
     await f.pair(); const id = await f.draft(); await f.approve([id]);
-    await f.service.command('edit', { id, front: 'Changed', back: 'answer' });
+    await f.service.command('edit', { id, revision: shownRevision(f.snap().cards, id), front: 'Changed', back: 'answer' });
     assert.equal(f.snap().cards[0].status, 'draft'); await assert.rejects(f.send([id]), /Approve/);
     if (process.platform !== 'win32') assert.equal((await stat(path.join(f.directory, 'state.json'))).mode & 0o777, 0o600);
   } finally { await f.close(); }
@@ -420,6 +454,7 @@ test('recovery finds an interrupted note by delivery ID even if the note type wa
     f.dropAfterAdd();
     await assert.rejects(f.send([id]));
     f.notes[0].modelName = 'Renamed in Anki';
+    f.notes[0].fields.Text = 'Custom Basic field';
     await f.send([id]);
     assert.equal(f.notes.length, 1); assert.equal(f.snap().cards[0].status, 'sent');
     const lookups = f.calls.filter(c => c.action === 'findNotes').map(c => c.params.query);
@@ -673,14 +708,14 @@ test('schema 7 records an existing note with unknown deck and preserves a 0.8.0 
     await f.service.close();
     await writeFile(stateFile, original);
     await f.reopen();
-    assert.deepEqual(f.store.snapshot(), { ...legacy, schemaVersion: 8 });
+    assert.deepEqual(f.store.snapshot(), { ...legacy, schemaVersion: 9 });
     assert.equal(await readFile(backup, 'utf8'), original);
 
     f.notes.push({ noteId: 500, fields: { LH_ID: imported }, deckName: 'Imported Deck', modelName: 'Imported Type', tags: [] });
     const result = await f.send([imported], 'Requested Deck');
     assert.deepEqual(result.delivery.found, [imported]);
     const persisted = JSON.parse(await readFile(stateFile, 'utf8')) as State;
-    assert.equal(persisted.schemaVersion, 8);
+    assert.equal(persisted.schemaVersion, 9);
     assert.deepEqual(persisted.cards[1], { ...legacy.cards[1], status: 'sent', noteId: 500, existingNote: true, presence: 'present', destination: legacy.destination });
     assert.throws(() => validateV080DeliveryContract(persisted), /Unsupported state format/);
     assert.throws(() => validateV080DeliveryContract({ ...persisted, schemaVersion: 6 }), /Missing delivery destination or deck/);
@@ -715,7 +750,8 @@ test('delivery receipt separates a matching imported note, a new add and a defin
     const before = f.calls.length;
     const foundOnly = await f.send([imported], 'Not the actual deck', ['not-applied']);
     assert.deepEqual(foundOnly.delivery, { added: [], found: [imported], skipped: [], failed: [], deck: null, tags: [] });
-    assert.ok(f.calls.slice(before).every(c => ['getActiveProfile', 'findNotes'].includes(c.action)));
+    // FI-8: notesInfo is a read, checking the found note's type (S22).
+    assert.ok(f.calls.slice(before).every(c => ['getActiveProfile', 'findNotes', 'notesInfo', 'findModelsByName'].includes(c.action)));
     assert.equal(foundOnly.cards[0].deck, undefined);
     assert.equal(foundOnly.cards[0].existingNote, true);
     assert.equal(foundOnly.settings.lastDeck, '');

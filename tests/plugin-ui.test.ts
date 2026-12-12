@@ -7,12 +7,15 @@ import { activate } from "../src/main.ts";
 import { connectionText } from "../src/settings-ui.ts";
 import type { PluginFrontendContext, PluginView } from "../sdk/index.d.ts";
 import { chooseMenu, delayedButtons, fakeUi } from "./fake-ui.ts";
+import { regenerationRevision } from "../src/regeneration/types.ts";
 
 type Call = { name: string; input: any };
 type Card = Record<string, unknown> & { id: string; status: string };
 const paired = () => ({ url: "http://127.0.0.1:8765/", profile: "Throwaway" });
 const card = (id: string, over: Partial<Card> = {}): Card => ({ id, nodeId: `node-${id}`, statementHash: "h", sessionId: "s1", nodeName: `Idea ${id}`, sessionName: "Session",
   kind: "recall", front: `Question ${id}`, back: "Answer", extra: "", status: "draft", ...over });
+/** The revision Review sends with Approve, Save and Drop for a card as shown. */
+const shownAs = (shown: Card): string => regenerationRevision(shown as never);
 function fixture() {
   return {
     settings: { url: "http://127.0.0.1:8765/", lastDeck: "Scratch", hasApiKey: true, tagTemplate: "{deck}::Lecture_01", systemTags: true },
@@ -23,7 +26,7 @@ function fixture() {
 }
 const tick = async () => { for (let i = 0; i < 6; i++) await new Promise<void>(resolve => setTimeout(resolve, 0)); };
 
-async function setup(options: { handler?: (name: string, input: any) => unknown; coverageGate?: () => Promise<void> | undefined; state?: ReturnType<typeof fixture>; connection?: () => unknown; ui?: Record<string, unknown> } = {}) {
+async function setup(options: { handler?: (name: string, input: any) => unknown; coverageGate?: () => Promise<void> | undefined; coverageNodes?: () => unknown[]; state?: ReturnType<typeof fixture>; connection?: () => unknown; ui?: Record<string, unknown> } = {}) {
   const window = new Window();
   Object.assign(globalThis, { document: window.document });
   const controller = new AbortController(), activation = new AbortController();
@@ -35,6 +38,7 @@ async function setup(options: { handler?: (name: string, input: any) => unknown;
   const resyncs = new Set<() => void>();
   let coverageReads = 0;
   const ctx = {
+    manifest: { apiVersion: 1, id: "anki-bridge", name: "Anki Bridge", version: "9.8.7", minAppVersion: "0.6.1" },
     signal: activation.signal,
     cleanup: (fn: () => void) => cleanups.push(fn),
     registerView: (value: PluginView) => { if (value.id === "bridge") view = value; return () => {}; },
@@ -47,7 +51,7 @@ async function setup(options: { handler?: (name: string, input: any) => unknown;
     call: async (name: string, input: any) => {
       if (name === "coverageContext") coverageReads++;
       if (name === "coverageContext") await options.coverageGate?.();
-      if (name === "coverageContext") return { nodes: [], missing: [], cardsPerNode: 2, paired: true, pairingWarning: false };
+      if (name === "coverageContext") return { nodes: options.coverageNodes?.() ?? [], missing: [], cardsPerNode: 2, paired: true, pairingWarning: false };
       if (name === "generationStatus") return { generationSettings: structuredClone(state.generationSettings), generations: [] };
       if (name === "sessions") return { sessions: [], unresolved: [] };
       calls.push({ name, input });
@@ -63,6 +67,7 @@ async function setup(options: { handler?: (name: string, input: any) => unknown;
       }
       if (name === "edit") Object.assign(state.cards.find(c => c.id === input.id)!, { front: input.front, back: input.back, extra: input.extra, status: "draft" });
       if (name === "approve") state.cards.filter(c => input.ids.includes(c.id)).forEach(c => { c.status = "approved"; });
+      if (name === "unapprove") state.cards.find(c => c.id === input.id)!.status = "draft";
       if (name === "drop") state.cards.filter(c => input.ids.includes(c.id)).forEach(c => { c.status = "dropped"; });
       if (name === "markImported") { state.cards.filter(c => input.ids.includes(c.id)).forEach(c => { c.status = "imported"; c.deck = input.deck; }); return structuredClone({ ...state, importMarkId: "test-mark" }); }
       if (name === "unmarkImported") state.cards.filter(c => input.ids.includes(c.id)).forEach(c => { c.status = "approved"; delete c.deck; });
@@ -89,8 +94,8 @@ async function setup(options: { handler?: (name: string, input: any) => unknown;
   const button = (label: string | RegExp, parent: any = doc) => { const found = find(label, parent); assert.ok(found, `button ${label}`); return found as unknown as HTMLButtonElement; };
   const event = (type: string) => new window.Event(type) as never;
   const type = (input: HTMLInputElement | HTMLTextAreaElement, value: string, kind = "input") => { input.value = value; input.dispatchEvent(event(kind)); };
-  const mountSettings = async () => {
-    const host = doc.createElement("div"); doc.body.append(host);
+  const mountSettings = async (section?: HTMLElement) => {
+    const host = doc.createElement("div"); (section ?? doc.body).append(host);
     const scope = new AbortController();
     const dispose = await settings(host as unknown as HTMLElement, scope.signal);
     await tick();
@@ -122,9 +127,28 @@ test("the plugin registers a sidebar action, the view and a settings page", asyn
     for (const step of ["Choose ideas", "Write cards", "Review and send"]) assert.match(f.container.textContent!, new RegExp(step));
     assert.equal(f.container.querySelector("fieldset"), null, "no raw fieldset forms");
     const s = await f.mountSettings();
+    assert.equal(s.host.querySelector(".ab-settings").firstElementChild.textContent, `Version ${f.ctx.manifest.version}`);
     for (const panel of ["Connect to Anki", "Anki profile", "Tags", "More card types", "Note type"]) assert.match(s.host.textContent!, new RegExp(panel));
     assert.doesNotMatch(f.container.textContent!, /Add missing fields|AnkiConnect address/, "upkeep lives only in settings");
     s.close();
+  } finally { await f.dispose(); }
+});
+
+test("Settings puts the manifest version beside the host heading and removes it on close", async () => {
+  const f = await setup();
+  try {
+    const section = f.doc.createElement("section");
+    section.dataset.testid = "section-plugin-anki-bridge";
+    section.innerHTML = "<h2>Anki Bridge</h2>";
+    f.doc.body.append(section);
+    const heading = section.querySelector("h2");
+    for (let i = 0; i < 2; i++) {
+      const settings = await f.mountSettings(section);
+      assert.equal(heading.textContent, `Anki Bridge v${f.ctx.manifest.version}`);
+      assert.equal(settings.host.querySelector(".ab-settings").firstElementChild.tagName, "SECTION");
+      settings.close();
+      assert.equal(heading.textContent, "Anki Bridge");
+    }
   } finally { await f.dispose(); }
 });
 
@@ -306,10 +330,10 @@ test("note type repairs name the shown profile and resetting styling is a confir
     assert.equal(f.calls.some(c => c.name === "updateStyling"), false);
     f.button("Reset styling and templates", s.host).click(); await tick();
     f.button("Reset", f.dialog()!).click(); await tick();
-    assert.deepEqual(f.calls.find(c => c.name === "updateStyling")!.input, { confirmed: true, expectedDestination: paired() });
+    assert.deepEqual(f.calls.find(c => c.name === "updateStyling")!.input, { noteType: "basic", confirmed: true, expectedDestination: paired() });
     f.button("Add missing fields", s.host).click(); await tick();
     f.button("Add fields", f.dialog()!).click(); await tick();
-    assert.deepEqual(f.calls.find(c => c.name === "repairFields")!.input, { expectedDestination: paired() });
+    assert.deepEqual(f.calls.find(c => c.name === "repairFields")!.input, { noteType: "basic", expectedDestination: paired() });
     s.close();
   } finally { await f.dispose(); }
 });
@@ -370,7 +394,7 @@ test("editing previews live, warns about long cards, keeps typing through a refr
     await f.resync();
     assert.equal((f.review().querySelector("textarea") as unknown as HTMLTextAreaElement).value, "word ".repeat(32), "unsaved text survives a refresh");
     f.button("Save", f.review()).click(); await tick();
-    assert.deepEqual(f.calls.find(c => c.name === "edit")!.input, { id: "a", front: "word ".repeat(32), back: "Answer", extra: "" });
+    assert.deepEqual(f.calls.find(c => c.name === "edit")!.input, { id: "a", revision: shownAs(card("a")), front: "word ".repeat(32), back: "Answer", extra: "" });
     assert.equal(f.review().querySelector("textarea"), null);
     f.button("Edit", f.review().querySelectorAll(".ab-card")[1]!).click(); await tick();
     f.type(f.review().querySelector("textarea") as unknown as HTMLTextAreaElement, "discarded");
@@ -481,7 +505,7 @@ test("an old Approve button cannot send before the host commits its replacement"
     assert.equal(f.find("Send this card", row), undefined, "React has not committed the Send label yet");
     assert.equal(approve.textContent, "Approve");
     approve.click(); await tick(); // The still-visible DOM button pre-fix; an inert reference after disposal.
-    assert.deepEqual(f.calls.filter(c => c.name === "approve" || c.name === "send"), [{ name: "approve", input: { ids: ["a"] } }]);
+    assert.deepEqual(f.calls.filter(c => c.name === "approve" || c.name === "send"), [{ name: "approve", input: { ids: ["a"], revisions: [shownAs(card("a"))] } }]);
     assert.equal(approve.isConnected, false);
     commitButtons();
     assert.equal(f.review().querySelector("article"), row);
@@ -543,13 +567,169 @@ test("approval does not steal focus moved outside the list while saving", async 
   } finally { release(); await f.dispose(); }
 });
 
+test("clicking Approved returns only that card to Draft without sending", async () => {
+  const state = fixture(); state.cards = [card("a"), card("b", { status: "approved" })];
+  const f = await setup({ state });
+  try {
+    const row = f.review().querySelector('[data-card-id="a"]')!;
+    f.button("Approve", row).click(); await tick();
+    assert.ok(f.find("Send this card", row));
+    f.button("Approved", row).click(); await tick();
+    assert.deepEqual(f.calls.find(c => c.name === "unapprove")?.input, { id: "a" });
+    assert.equal(state.cards[0]!.status, "draft");
+    assert.equal(state.cards[1]!.status, "approved");
+    assert.ok(f.find("Approve", row));
+    assert.equal(f.find("Send this card", row), undefined);
+    assert.equal(f.calls.some(c => c.name === "send"), false);
+  } finally { await f.dispose(); }
+});
+
+test("Review compares possible repeats side by side and counts them in a non-blocking send confirmation", async () => {
+  const state = fixture(); state.cards = [card("earlier", { status: "sent", deck: "Another deck", front: "Earlier question" }),
+    card("repeat", { status: "approved", front: "Current question", possibleRepeatOf: "earlier" }), card("ordinary", { status: "approved" })];
+  const f = await setup({ state });
+  try {
+    const row = f.review().querySelector('[data-card-id="repeat"]')!;
+    assert.match(row.textContent!, /Possible repeat/);
+    const compare = Array.from(row.querySelectorAll("details")).find(d => d.textContent?.includes("Compare with earlier card"))!;
+    const columns = compare.querySelectorAll(".ab-card-field");
+    assert.equal(columns.length, 2);
+    assert.match(columns[0].textContent!, /Current question/);
+    assert.match(columns[1].textContent!, /Earlier question/);
+    f.button("Send 2 cards to Anki").click(); await tick();
+    assert.match(f.dialog().textContent!, /1 of 2 cards to send is a possible repeat/);
+    assert.equal(f.calls.some(c => c.name === "send"), false);
+    f.button("Cancel", f.dialog()).click(); await tick();
+    assert.equal(f.calls.some(c => c.name === "send"), false);
+    f.button("Send 2 cards to Anki").click(); await tick();
+    f.button("Send", f.dialog()).click(); await tick();
+    assert.deepEqual(f.calls.find(c => c.name === "send")?.input.ids, ["repeat", "ordinary"]);
+  } finally { await f.dispose(); }
+});
+
+for (const saveWarn of [false, true]) test(`Review runs a confirmed Write anyway and picks up the result${saveWarn ? " after a save reports an error" : ""}`, async () => {
+  const state = fixture();
+  const ref = { generationId: "g", requestId: "r", nodeId: "n" };
+  const covering = { id: "earlier", front: "Earlier question", back: "Earlier answer" };
+  state.cards = [card(covering.id, { ...covering, status: "sent", ...(saveWarn && { front: "Changed question" }) })];
+  const generations = [{ id: ref.generationId, status: "completed", tasks: [{ requestId: ref.requestId, status: "applied",
+    input: { targets: [{ nodeId: ref.nodeId, name: "Skipped idea", earlierRepeatCandidates: [covering] }] },
+    result: { targets: [{ nodeId: ref.nodeId, cards: [], skipReason: "Same recall task.", earlierRepeatOf: covering.id }] } }] }];
+  let started = false, readsAfterStart = 0;
+  const activeOverride = { id: "override", status: "running", repeatOverride: ref, tasks: [] };
+  const f = await setup({ state, handler: (name) => {
+    if (name === "snapshot") {
+      if (!started) return { ...state, generations };
+      if (saveWarn && readsAfterStart++ === 0) return { ...state, generations: [...generations, activeOverride] };
+      return { ...state, cards: [...state.cards, card("new-repeat", { nodeId: ref.nodeId, generationId: "override", front: "New question from Write anyway" })],
+        generations: [...generations, { ...activeOverride, status: "completed" }] };
+    }
+    if (name === "generate") {
+      started = true;
+      if (saveWarn) throw new Error("Could not confirm the save.");
+      return { ...state, generations: [...generations, activeOverride] };
+    }
+    if (name === "preflightWriteAnyway") return { preflightId: "override", batches: [{ nodeIds: [ref.nodeId] }], modelName: "Fake writer", estimatedCost: null };
+  } });
+  try {
+    const skip = f.container.querySelector(".ab-repeat-skips")!;
+    assert.match(skip.textContent!, /Skipped ideaNot drafted/);
+    assert.match(skip.textContent!, /Earlier question/);
+    if (saveWarn) assert.match(skip.textContent!, /the earlier card changed or is no longer available/);
+    f.button("Write anyway", skip).click(); await tick();
+    assert.deepEqual(f.calls.find(c => c.name === "preflightWriteAnyway")?.input, ref);
+    assert.match(f.dialog().textContent!, /one card for this idea using Fake writer/);
+    assert.equal(f.calls.some(c => c.name === "generate"), false);
+    f.button("Write anyway", f.dialog()).click(); await tick();
+    assert.deepEqual(f.calls.find(c => c.name === "generate")?.input, { preflightId: "override" });
+    assert.doesNotMatch(f.review().textContent!, /New question from Write anyway/);
+    if (saveWarn) assert.match(f.container.textContent!, /Could not confirm the save/);
+    for (let i = 0; i < 45 && !f.review().textContent?.includes("New question from Write anyway"); i++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.match(f.review().textContent!, /New question from Write anyway/);
+  } finally { await f.dispose(); }
+});
+
+test("Review batch Write anyway dialog shows reasoning level and strong model when provided", async () => {
+  const state = fixture();
+  const ref = { generationId: "g", requestId: "r", nodeId: "n" };
+  const covering = { id: "earlier", front: "Earlier question", back: "Earlier answer" };
+  state.cards = [card(covering.id, { ...covering, status: "sent" })];
+  const generations = [{ id: ref.generationId, status: "completed", tasks: [{ requestId: ref.requestId, status: "applied",
+    input: { targets: [{ nodeId: ref.nodeId, name: "Skipped idea", earlierRepeatCandidates: [covering] }] },
+    result: { targets: [{ nodeId: ref.nodeId, cards: [], skipReason: "Same recall task.", earlierRepeatOf: covering.id }] } }] }];
+  const f = await setup({ state, handler: (name) => {
+    if (name === "snapshot") return { ...state, generations };
+    if (name === "preflightWriteAnyway") return {
+      preflightId: "override", batches: [{ nodeIds: [ref.nodeId] }],
+      model: { provider: "scratch", id: "writer", thinkingLevel: "high" }, modelName: "Writer", followsStrongSlot: true, estimatedCost: 0.0123,
+    };
+  } });
+  try {
+    const skip = f.container.querySelector(".ab-repeat-skips")!;
+    f.button("Write anyway", skip).click(); await tick();
+    assert.match(f.dialog().textContent!, /using Writer, high reasoning \(strong model\)\. Estimated first-attempt cost: \$0\.0123\./);
+    f.button("Cancel", f.dialog()).click(); await tick();
+    assert.equal(f.calls.some(c => c.name === "generate"), false);
+  } finally { await f.dispose(); }
+});
+
+test("Review dismisses a repeat skip, and hides skips from a dismissed batch", async () => {
+  const state = fixture();
+  const covering = { id: "earlier", front: "Earlier question", back: "Earlier answer" };
+  state.cards = [card(covering.id, { ...covering, status: "sent" })];
+  const skipped = (id: string, nodeId: string, name: string) => ({ id, status: "completed", tasks: [{ requestId: "r", status: "applied",
+    input: { targets: [{ nodeId, name, earlierRepeatCandidates: [covering] }] },
+    result: { targets: [{ nodeId, cards: [], skipReason: "Same recall task.", earlierRepeatOf: covering.id }] } }] }) as Record<string, unknown>;
+  const generations = [skipped("g", "n", "Skipped idea"), { ...skipped("old", "m", "Old batch idea"), hidden: true }];
+  const f = await setup({ state, handler: (name, input) => {
+    if (name === "snapshot") return { ...state, generations };
+    if (name === "dismissRepeatSkip") {
+      generations[0] = { ...generations[0], dismissedRepeatSkips: [{ requestId: input.requestId, nodeId: input.nodeId }] };
+      return { ...state, generations };
+    }
+  } });
+  try {
+    const skip = f.container.querySelector(".ab-repeat-skips")!;
+    assert.match(skip.textContent!, /Skipped idea/);
+    assert.doesNotMatch(skip.textContent!, /Old batch idea/);
+    f.button("Dismiss", skip).click(); await tick();
+    assert.deepEqual(f.calls.find(c => c.name === "dismissRepeatSkip")?.input, { generationId: "g", requestId: "r", nodeId: "n" });
+    assert.equal(skip.hasAttribute("hidden"), true);
+    assert.doesNotMatch(skip.textContent!, /Skipped idea/);
+  } finally { await f.dispose(); }
+});
+
+test("a failed dismissRepeatSkip refreshes Review from snapshot", async () => {
+  const state = fixture();
+  const covering = { id: "earlier", front: "Earlier question", back: "Earlier answer" };
+  state.cards = [card(covering.id, { ...covering, status: "sent" })];
+  const generations = [{ id: "g", status: "completed", tasks: [{ requestId: "r", status: "applied",
+    input: { targets: [{ nodeId: "n", name: "Skipped idea", earlierRepeatCandidates: [covering] }] },
+    result: { targets: [{ nodeId: "n", cards: [], skipReason: "Same recall task.", earlierRepeatOf: covering.id }] } }] }] as Record<string, unknown>[];
+  const f = await setup({ state, handler: (name, input) => {
+    if (name === "snapshot") return { ...state, generations };
+    if (name === "dismissRepeatSkip") {
+      generations[0] = { ...generations[0], dismissedRepeatSkips: [{ requestId: input.requestId, nodeId: input.nodeId }] };
+      throw new Error("Could not confirm the save.");
+    }
+  } });
+  try {
+    const skip = f.container.querySelector(".ab-repeat-skips")!;
+    const snapshotsBefore = f.calls.filter(c => c.name === "snapshot").length;
+    f.button("Dismiss", skip).click(); await tick();
+    assert.equal(f.calls.filter(c => c.name === "snapshot").length, snapshotsBefore + 1);
+    assert.equal(skip.hasAttribute("hidden"), true);
+    assert.match(f.container.textContent!, /Could not confirm the save/);
+  } finally { await f.dispose(); }
+});
+
 test("approve and send use named calls with deck, tags and destination; an empty deck explains itself", async () => {
   const state = fixture(); state.cards = [card("a"), card("b")];
   const f = await setup({ state });
   try {
     assert.equal(f.button(/^Send to Anki/).disabled, true, "nothing approved yet");
     f.button("Approve", f.review().querySelector(".ab-card")!).click(); await tick();
-    assert.deepEqual(f.calls.find(c => c.name === "approve")!.input, { ids: ["a"] });
+    assert.deepEqual(f.calls.find(c => c.name === "approve")!.input, { ids: ["a"], revisions: [shownAs(card("a"))] });
     assert.equal(f.review().querySelector(".ab-card")!.getAttribute("data-status"), "approved", "the approved card stays in place");
     f.type(f.deck(), "");
     assert.equal(f.deck().value, "", "the deck field stays empty after clearing it");
@@ -598,12 +778,46 @@ test("approving all drafts and dropping all unsent cards need confirmation", asy
     assert.equal(f.calls.some(c => c.name === "approve"), false);
     f.button("Approve all drafts (2)").click(); await tick();
     f.button("Approve", f.dialog()!).click(); await tick();
-    assert.deepEqual(f.calls.find(c => c.name === "approve")!.input, { ids: ["a", "b"] });
+    assert.deepEqual(f.calls.find(c => c.name === "approve")!.input, { ids: ["a", "b"], revisions: [shownAs(card("a")), shownAs(card("b"))] });
     assert.equal(f.calls.some(c => c.name === "send"), false);
     await f.more("Drop all unsent cards (2)"); await tick();
     f.button("Drop cards", f.dialog()!).click(); await tick();
-    assert.deepEqual(f.calls.find(c => c.name === "drop")!.input, { ids: ["a", "b"] });
+    assert.deepEqual(f.calls.find(c => c.name === "drop")!.input, { ids: ["a", "b"], revisions: [shownAs(card("a", { status: "approved" })), shownAs(card("b", { status: "approved" }))] });
     assert.match(f.container.textContent!, /Nothing left to review\./, "dropped cards leave only the sent one");
+  } finally { await f.dispose(); }
+});
+
+test("single Drop offers a separate idea dismissal only after the last draft", async () => {
+  const state = fixture();
+  state.cards = [card("a"), card("b", { nodeId: "node-a" }), card("c")];
+  const f = await setup({ state, coverageNodes: () => ["a", "c"].map(id => ({ id: `node-${id}`, name: `Idea ${id}`, statementHash: "h",
+    cards: { sent: 0 }, coverage: { canDismiss: true } })) });
+  const label = "Don't make cards for this idea";
+  try {
+    f.button("Drop", f.review()).click(); await tick();
+    assert.equal(state.cards[0].status, "dropped");
+    assert.equal(f.find(label), undefined, "another draft is still waiting");
+    f.button("Drop", f.review()).click(); await tick();
+    assert.equal(state.cards[1].status, "dropped");
+    assert.ok(f.find(label));
+    assert.equal(f.calls.some(c => c.name === "dismissNode"), false, "drop itself does not dismiss");
+    f.button(label).click(); await tick();
+    assert.deepEqual(f.calls.filter(c => c.name === "dismissNode"), [{ name: "dismissNode", input: { nodeId: "node-a", statementHash: "h" } }]);
+    assert.equal(state.cards[2].status, "draft");
+    f.button("Drop", f.review()).click(); await tick();
+    f.button("Close", f.container.querySelector('[data-kind="drop"]')).click(); await tick();
+    assert.equal(f.calls.filter(c => c.name === "dismissNode").length, 1, "closing the offer leaves coverage alone");
+  } finally { await f.dispose(); }
+});
+
+test("Drop offers dismissal for the current idea even when an older card was delivered", async () => {
+  const state = fixture();
+  state.cards = [card("a"), card("old", { nodeId: "node-a", statementHash: "older", status: "imported" })];
+  const f = await setup({ state, coverageNodes: () => [{ id: "node-a", name: "Idea a", statementHash: "h",
+    cards: { sent: 1 }, coverage: { canDismiss: true } }] });
+  try {
+    f.button("Drop", f.review()).click(); await tick();
+    assert.ok(f.find("Don't make cards for this idea"));
   } finally { await f.dispose(); }
 });
 
@@ -619,7 +833,19 @@ test("Drop all unsent from an open More menu confirms the current cards after re
     assert.match(f.dialog()!.textContent!, /Drop 2 unsent cards/);
     assert.equal(f.calls.some(c => c.name === "drop"), false, "wait for confirmation of the updated count");
     f.button("Drop cards", f.dialog()!).click(); await tick();
-    assert.deepEqual(f.calls.filter(c => c.name === "drop").map(c => c.input), [{ ids: ["a", "b"] }]);
+    assert.deepEqual(f.calls.filter(c => c.name === "drop").map(c => c.input), [{ ids: ["a", "b"], revisions: [shownAs(card("a")), shownAs(card("b"))] }]);
+  } finally { await f.dispose(); }
+});
+
+test("Drop all unsent leaves a card that is being rewritten out of the count and the drop", async () => {
+  const state = fixture();
+  state.cards = [card("a"), card("b", { status: "approved" }), card("c", { regeneration: { requestId: "r1", status: "running" } })];
+  const f = await setup({ state });
+  try {
+    await f.more("Drop all unsent cards (2)"); await tick();
+    assert.match(f.dialog()!.textContent!, /Drop 2 unsent cards/);
+    f.button("Drop cards", f.dialog()!).click(); await tick();
+    assert.deepEqual(f.calls.filter(c => c.name === "drop").map(c => c.input), [{ ids: ["a", "b"], revisions: [shownAs(card("a")), shownAs(card("b", { status: "approved" }))] }]);
   } finally { await f.dispose(); }
 });
 
@@ -666,11 +892,11 @@ test("a hand-written card is added through a dialog", async () => {
     await f.more("Write a card by hand"); await tick();
     const dialog = f.dialog()!;
     const [front, back] = Array.from(dialog.querySelectorAll("textarea")) as unknown as HTMLTextAreaElement[];
-    const kinds = Array.from(dialog.querySelectorAll("option") as ArrayLike<HTMLOptionElement>).map(o => o.textContent);
+    const kinds = Array.from(dialog.querySelectorAll("select")[0]!.querySelectorAll("option") as ArrayLike<HTMLOptionElement>).map(o => o.textContent);
     assert.deepEqual(kinds, ["Fact", "Equation", "Why", "Steps", "Apply", "Contrast"], "no Compose for new cards");
     front.value = "Front text"; back.value = "Back text";
     f.button("Add card", dialog).click(); await tick();
-    assert.deepEqual(f.calls.find(c => c.name === "draft")!.input, { front: "Front text", back: "Back text", extra: "", kind: "fact" });
+    assert.deepEqual(f.calls.find(c => c.name === "draft")!.input, { front: "Front text", back: "Back text", extra: "", kind: "fact", format: "basic" });
     assert.equal(f.dialog(), null);
     assert.match(f.review().textContent!, /Front text/);
   } finally { await f.dispose(); }
@@ -744,7 +970,7 @@ test("the editor is read-only while a save is in flight, so late typing can't be
     assert.equal(redrawn.readOnly, true);
     assert.equal(f.button("Cancel", f.review().querySelector(".ab-card")!).disabled, true);
     release(); await tick();
-    assert.deepEqual(f.calls.find(c => c.name === "edit")!.input, { id: "a", front: "New question", back: "Answer", extra: "" });
+    assert.deepEqual(f.calls.find(c => c.name === "edit")!.input, { id: "a", revision: shownAs(card("a")), front: "New question", back: "Answer", extra: "" });
   } finally { release(); await f.dispose(); }
 });
 
@@ -769,8 +995,8 @@ test("a rejected Save unlocks the same editor so its fields can be corrected and
     f.type(front!, "Corrected question");
     save.click(); await tick();
     assert.deepEqual(f.calls.filter(c => c.name === "edit").map(c => c.input), [
-      { id: "a", front: "", back: "Keep this revised answer", extra: "Keep this hint" },
-      { id: "a", front: "Corrected question", back: "Keep this revised answer", extra: "Keep this hint" },
+      { id: "a", revision: shownAs(card("a")), front: "", back: "Keep this revised answer", extra: "Keep this hint" },
+      { id: "a", revision: shownAs(card("a")), front: "Corrected question", back: "Keep this revised answer", extra: "Keep this hint" },
     ]);
     assert.equal(f.review().querySelector("textarea"), null);
   } finally { await f.dispose(); }
@@ -1006,8 +1232,9 @@ test("Download .apkg works unpaired, saves the package, keeps cards approved and
   URL.createObjectURL = (blob: Blob) => { const url = `blob:test/${blobs.size}`; blobs.set(url, blob); return url; };
   URL.revokeObjectURL = () => {};
   let failAfterCommit = false, exportCount = 0;
-  let markGate: Promise<void> | undefined;
+  let markGate: Promise<void> | undefined, exportGate: Promise<void> | undefined;
   const f = await setup({ state, handler: async (name, input) => {
+    if (name === "exportPackage" && exportGate) await exportGate;
     if (name === "exportPackage") return exportPackage(backend, input, 1_795_000_000_000 + 60_000 * exportCount++);
     if (name === "markImported" && markGate) await markGate;
     if (failAfterCommit && (name === "markImported" || name === "unmarkImported")) {
@@ -1061,8 +1288,26 @@ test("Download .apkg works unpaired, saves the package, keeps cards approved and
     f.button("Mark as imported", panel).click(); await tick();
     assert.match(f.status()!, /Save or cancel your edits/);
     assert.equal(f.calls.some(c => c.name === "markImported"), false);
+    // FI-8 (S21): Download again is refused too, so it can't save a package that differs from the editor.
+    const exportsBefore = f.calls.filter(c => c.name === "exportPackage").length;
+    f.button("Download again", panel).click(); await tick();
+    assert.match(f.status()!, /Save or cancel your edits before downloading these cards again/);
+    assert.equal(f.calls.filter(c => c.name === "exportPackage").length, exportsBefore);
     assert.equal((f.review().querySelector('textarea[aria-label="Front"]') as unknown as HTMLTextAreaElement).value, "Unsaved change");
     f.button("Cancel", f.review()).click();
+    // Round 1 S3: an edit started while Download again's export runs stops the save.
+    let releaseExport!: () => void;
+    exportGate = new Promise<void>(resolve => { releaseExport = resolve; });
+    const savedBefore = saved.length;
+    f.button("Download again", panel).click(); await tick();
+    f.button("Edit", f.review().querySelector('.ab-card[data-card-id="0b6f7c1e-0000-4000-8000-00000000000a"]')!).click(); await tick();
+    releaseExport(); exportGate = undefined;
+    // Nothing is saved here, so wait for the message rather than for a file.
+    for (let i = 0; i < 400 && !/Save or cancel/.test(f.status() ?? ""); i++) await new Promise(resolve => setTimeout(resolve, 5));
+    await settle();
+    assert.equal(saved.length, savedBefore, "no file is saved while the card is being edited");
+    assert.match(f.status()!, /Save or cancel your edits before downloading these cards again/);
+    f.button("Cancel", f.review()).click(); await tick();
     failAfterCommit = true;
     let release!: () => void; markGate = new Promise(resolve => { release = resolve; });
     f.button("Mark as imported", panel).click();
@@ -1095,9 +1340,10 @@ test("Download .apkg works unpaired, saves the package, keeps cards approved and
     assert.equal(f.find("Undo", importedPanel), undefined);
     f.button("Download again", panel).click(); await settle(2);
     assert.equal(saved.length, 2);
-    assert.equal(f.calls.filter(c => c.name === "exportPackage").length, 2, "download again re-checks the cards through the backend");
+    // The third export is the successful re-check; the second was stopped by the edit above.
+    assert.equal(f.calls.filter(c => c.name === "exportPackage").length, 3, "download again re-checks the cards through the backend");
     const exports = f.calls.filter(c => c.name === "exportPackage");
-    assert.deepEqual(exports[1].input, exports[0].input, "the re-check repeats the original request, including the user's tags");
+    assert.deepEqual(exports[2].input, exports[0].input, "the re-check repeats the original request, including the user's tags");
     assert.deepEqual(saved[1], saved[0], "the original bytes are saved again");
     f.button("Download .apkg").click(); await settle();
     assert.equal(saved.length, 2, "a new export cannot replace the outstanding receipt");
@@ -1269,5 +1515,188 @@ test("a found note is not called newly sent or assigned the requested deck and t
     f.button("Show in Anki", sent).click(); await tick();
     assert.match(f.status()!, /No matching cards found/);
     assert.equal(sent.hidden, false);
+  } finally { await f.dispose(); }
+});
+
+test("FI-8: a cloze card previews as a question with [...], and the editor switches format and inserts a blank", async () => {
+  const state = fixture();
+  state.cards = [
+    card("c", { kind: "fact", format: "cloze", front: "In SI units, \\([\\hbar] = {{blank}}\\)", back: "\\mathrm{J\\,s}" }),
+    card("f", { kind: "fact", front: "The prefix femto- means {{blank}}.", back: "\\(10^{-15}\\)" }),
+    card("w", { kind: "why", front: "Why?", back: "Because." }),
+  ];
+  const f = await setup({ state, handler: (name, input) => {
+    if (name !== "edit") return undefined;
+    const target = state.cards.find(c => c.id === input.id)!;
+    Object.assign(target, { front: input.front, back: input.back, extra: input.extra, status: "draft" });
+    if (input.format === "cloze") target.format = "cloze"; else delete target.format;
+    return structuredClone(state);
+  } });
+  try {
+    const rows = () => Array.from(f.review().querySelectorAll(".ab-card")) as any[];
+    const [clozeRow, basicRow, whyRow] = rows();
+    assert.match(clozeRow.textContent, /Cloze/);
+    assert.match(clozeRow.textContent, /Text/); assert.match(clozeRow.textContent, /Hidden part/);
+    assert.match(clozeRow.textContent, /\[\.\.\.\]/);
+    assert.doesNotMatch(clozeRow.querySelector(".ab-card-field").textContent, /\{\{blank\}\}/, "the question never shows the placeholder");
+    assert.doesNotMatch(basicRow.querySelector(".ab-card-title").textContent, /Cloze/);
+    // Only fact and equation drafts get the switch.
+    f.button("Edit", whyRow).click(); await tick();
+    assert.equal(f.find("Switch to cloze", rows()[2]), undefined);
+    f.button("Cancel", rows()[2]).click(); await tick();
+    // A format-only switch, with no text change, is still saved (S20).
+    f.button("Edit", rows()[1]).click(); await tick();
+    f.button("Switch to cloze", rows()[1]).click(); await tick();
+    assert.ok(rows()[1].querySelector('textarea[aria-label="Text"]'));
+    assert.ok(f.find("Insert blank", rows()[1]));
+    f.button("Save", rows()[1]).click(); await tick();
+    assert.deepEqual(f.calls.find(c => c.name === "edit")!.input, { id: "f", revision: shownAs(card("f", { kind: "fact", front: "The prefix femto- means {{blank}}.", back: "\\(10^{-15}\\)" })),
+      front: "The prefix femto- means {{blank}}.", back: "\\(10^{-15}\\)", extra: "", format: "cloze" });
+    assert.equal(state.cards[1]!.format, "cloze");
+    // Cloze to basic prefills a question; switching back before saving restores the fields exactly.
+    f.button("Edit", rows()[0]).click(); await tick();
+    f.button("Switch to basic", rows()[0]).click(); await tick();
+    const front = () => rows()[0].querySelector("textarea") as HTMLTextAreaElement;
+    assert.equal(front().getAttribute("aria-label"), "Front");
+    assert.equal(front().value, "In SI units, \\([\\hbar] = {[...]}\\)");
+    assert.equal((rows()[0].querySelectorAll("textarea")[1] as HTMLTextAreaElement).value, "\\(\\mathrm{J\\,s}\\)");
+    f.button("Switch to cloze", rows()[0]).click(); await tick();
+    assert.equal(front().value, "In SI units, \\([\\hbar] = {{blank}}\\)");
+    assert.equal((rows()[0].querySelectorAll("textarea")[1] as HTMLTextAreaElement).value, "\\mathrm{J\\,s}");
+    // Insert blank puts the placeholder at the cursor.
+    f.type(front(), "In SI units, [ħ] = ");
+    front().setSelectionRange(front().value.length, front().value.length);
+    f.button("Insert blank", rows()[0]).click(); await tick();
+    assert.equal(front().value, "In SI units, [ħ] = {{blank}}");
+    f.button("Cancel", rows()[0]).click(); await tick();
+    assert.equal(state.cards[0]!.front, "In SI units, \\([\\hbar] = {{blank}}\\)", "cancel saves nothing");
+  } finally { await f.dispose(); }
+});
+
+test("FI-8: Write shows the cloze slider at Writer chooses by default and saves a new stop", async () => {
+  const f = await setup();
+  try {
+    const s = await f.mountSettings();
+    assert.equal(s.host.querySelector('input[type="range"]'), null);
+    const range = f.container.querySelector('.ab-write-settings input[type="range"]') as unknown as HTMLInputElement;
+    assert.equal(range.getAttribute("aria-label"), "Cloze cards");
+    assert.equal(range.value, "1");
+    assert.equal(range.getAttribute("aria-valuetext"), "Writer chooses");
+    assert.match(f.container.textContent!, /Use cloze when the blank makes the question clearer/);
+    f.type(range, "2", "input");
+    assert.equal(range.getAttribute("aria-valuetext"), "Prefer cloze");
+    range.dispatchEvent(f.event("change")); await tick();
+    assert.deepEqual(f.calls.find(c => c.name === "generationSettings")!.input, { cloze: "prefer" });
+    // The note type actions can target LearnHarness Cloze and say so.
+    const select = s.host.querySelector('select[aria-label="Note type to repair"]') as HTMLSelectElement;
+    select.value = "cloze";
+    f.button("Add missing fields", s.host).click(); await tick();
+    assert.match(f.dialog()!.textContent!, /LearnHarness Cloze/);
+    f.button("Add fields", f.dialog()!).click(); await tick();
+    assert.deepEqual(f.calls.find(c => c.name === "repairFields")!.input, { noteType: "cloze", expectedDestination: paired() });
+    s.close();
+  } finally { await f.dispose(); }
+});
+
+test("#54: Settings saves and clears Writer notes, shows an example and the 2,000-character limit, and keeps unsaved edits", async () => {
+  // Mimic the backend: trimmed, and blank removes the field.
+  const handler = (name: string, input: any) => {
+    if (name !== "generationSettings" || input.writerNotes === undefined) return undefined;
+    const notes = String(input.writerNotes).trim();
+    if (notes) f.state.generationSettings.writerNotes = notes; else delete f.state.generationSettings.writerNotes;
+    return structuredClone(f.state);
+  };
+  const f: Awaited<ReturnType<typeof setup>> & { state: { generationSettings: { writerNotes?: string } } } = await setup({ handler: (n, i) => handler(n, i) }) as never;
+  try {
+    const s = await f.mountSettings();
+    const notes = s.host.querySelector('textarea[aria-label="Writer notes"]') as HTMLTextAreaElement;
+    assert.ok(notes, "Writer notes box");
+    assert.equal(notes.maxLength, 2000);
+    assert.match(notes.placeholder, /femto-/);
+    assert.equal(notes.value, "");
+    assert.match(s.host.textContent!, /after its built-in rules/);
+    assert.match(s.host.textContent!, /0 \/ 2,000 characters/);
+    const save = f.button("Save notes", s.host), clear = f.button("Clear", s.host);
+    assert.equal(save.disabled, true); assert.equal(clear.disabled, true);
+    // Clearing a draft that was never saved asks too, and saves nothing.
+    f.type(notes, "A first draft.");
+    clear.click(); await tick();
+    assert.match(f.dialog()!.textContent!, /haven't been saved/);
+    f.button("Cancel", f.dialog()!).click(); await tick();
+    assert.equal(notes.value, "A first draft.");
+    clear.click(); await tick();
+    f.button("Discard", f.dialog()!).click(); await tick();
+    assert.equal(notes.value, "");
+    assert.equal(f.calls.some(c => c.name === "generationSettings"), false);
+    assert.equal(clear.disabled, true);
+    f.type(notes, "Name the unit system on units cards. ");
+    assert.match(s.host.textContent!, /37 \/ 2,000 characters/);
+    assert.equal(save.disabled, false);
+    save.click(); await tick();
+    assert.deepEqual(f.calls.filter(c => c.name === "generationSettings").at(-1)!.input, { writerNotes: "Name the unit system on units cards. " });
+    assert.equal(notes.value, "Name the unit system on units cards.");
+    assert.match(s.host.textContent!, /Writer notes saved\./);
+    assert.equal(save.disabled, true); assert.equal(clear.disabled, false);
+    // A refresh from another mount leaves unsaved edits in place.
+    f.type(notes, "Unsaved edit");
+    const other = await f.mountSettings();
+    const apply = Array.from(other.host.querySelectorAll("label") as ArrayLike<HTMLLabelElement>).find(label => label.textContent?.startsWith("Apply:"))!.querySelector("input")!;
+    apply.click(); await tick();
+    assert.equal(notes.value, "Unsaved edit");
+    assert.equal((other.host.querySelector('textarea[aria-label="Writer notes"]') as HTMLTextAreaElement).value, "Name the unit system on units cards.");
+    other.close();
+    // Clear asks first; cancelling keeps the saved notes.
+    clear.click(); await tick();
+    assert.match(f.dialog()!.textContent!, /built-in rules only/);
+    f.button("Cancel", f.dialog()!).click(); await tick();
+    assert.equal(f.state.generationSettings.writerNotes, "Name the unit system on units cards.");
+    clear.click(); await tick();
+    f.button("Clear notes", f.dialog()!).click(); await tick();
+    assert.deepEqual(f.calls.filter(c => c.name === "generationSettings").at(-1)!.input, { writerNotes: "" });
+    assert.equal("writerNotes" in f.state.generationSettings, false);
+    assert.equal(notes.value, "");
+    assert.match(s.host.textContent!, /Writer notes cleared\./);
+    assert.equal(clear.disabled, true);
+    s.close();
+  } finally { await f.dispose(); }
+});
+
+test("#54: saving blank Writer notes asks like Clear, and a slow clear keeps the box read-only", async () => {
+  let release: (() => void) | undefined;
+  const handler = async (name: string, input: any) => {
+    if (name !== "generationSettings" || input.writerNotes === undefined) return undefined;
+    if (release === undefined && input.writerNotes === "") await new Promise<void>(r => { release = r; });
+    const notes = String(input.writerNotes).trim();
+    if (notes) f.state.generationSettings.writerNotes = notes; else delete f.state.generationSettings.writerNotes;
+    return structuredClone(f.state);
+  };
+  const f: Awaited<ReturnType<typeof setup>> & { state: { generationSettings: { writerNotes?: string } } } = await setup({ handler: (n, i) => handler(n, i) }) as never;
+  try {
+    const s = await f.mountSettings();
+    const notes = s.host.querySelector('textarea[aria-label="Writer notes"]') as HTMLTextAreaElement;
+    const save = f.button("Save notes", s.host);
+    f.type(notes, "Keep these."); save.click(); await tick();
+    assert.equal(f.state.generationSettings.writerNotes, "Keep these.");
+    const saves = () => f.calls.filter(c => c.name === "generationSettings").length;
+    const before = saves();
+    // Emptying the box and pressing Save goes through the Clear confirmation; cancelling keeps the notes and the edit.
+    f.type(notes, "   "); assert.equal(save.disabled, false);
+    save.click(); await tick();
+    assert.match(f.dialog()!.textContent!, /built-in rules only/);
+    f.button("Cancel", f.dialog()!).click(); await tick();
+    assert.equal(saves(), before);
+    assert.equal(f.state.generationSettings.writerNotes, "Keep these.");
+    assert.equal(notes.value, "   ");
+    // Confirming clears. While the save is pending, the box can't be edited.
+    save.click(); await tick();
+    f.button("Clear notes", f.dialog()!).click(); await tick();
+    assert.ok(release, "the clear is pending");
+    assert.equal(notes.readOnly, true);
+    release!(); await tick();
+    assert.equal(notes.readOnly, false);
+    assert.equal("writerNotes" in f.state.generationSettings, false);
+    assert.equal(notes.value, "");
+    assert.match(s.host.textContent!, /Writer notes cleared\./);
+    s.close();
   } finally { await f.dispose(); }
 });

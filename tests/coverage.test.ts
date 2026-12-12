@@ -12,6 +12,7 @@ import { graphCoverage, statementHash } from '../src/coverage/service.ts';
 import { defaultSelection, uncardedIds } from '../src/session/flow.ts';
 import { activate } from '../src/backend.ts';
 import { FakeHost, until } from './fake-host.ts';
+import { shown } from './shown-revisions.ts';
 
 const node = { id: 'n_a', name: 'Alpha', statement: 'Alpha implies beta under assumption A.' };
 const source = { ...node, statementHash: statementHash(node.statement) };
@@ -171,7 +172,7 @@ test('delivery mutation succeeds when warnings for a saved source cannot be refr
   await until(async () => (await c.call('generationStatus')).generations[0].status === 'completed');
   const [generated] = (await c.call('snapshot')).cards;
   c.ctx.learning.graph = () => { throw new Error('Graph unavailable'); };
-  const result = await c.call('approve', { ids: [generated.id] });
+  const result = await c.call('approve', shown((await c.call('snapshot')).cards, [generated.id]));
   for (const [item] of [result.cards, (await c.call('snapshot')).cards]) {
     assert.equal(item.status, 'approved'); assert.equal(item.sourceStatement, node.statement);
     assert.equal(item.sourceUnavailable, true); assert.equal(item.sourceMissing, undefined); assert.equal(item.sourceChanged, undefined);
@@ -263,7 +264,7 @@ test('migrations from 1/2/3 retain supported data; corrupt and future dismissals
     const base = initialState(); const { dismissals: _d, ...old } = base;
     const raw = { ...old, schemaVersion: version, generationSettings: { cardsPerNode: 2, enabledKinds: ['recall'], model: null }, cards: [sent()], destination: paired };
     const migrated = migrateState(raw);
-    assert.equal(migrated.schemaVersion, 8); assert.deepEqual(migrated.dismissals, []);
+    assert.equal(migrated.schemaVersion, 9); assert.deepEqual(migrated.dismissals, []);
     assert.deepEqual(migrated.cards, raw.cards); assert.deepEqual(migrated.destination, paired);
     if (version >= 2) assert.deepEqual(migrated.generationSettings, base.generationSettings);
     if (version >= 3) assert.deepEqual(migrated.flags, raw.flags);
@@ -271,7 +272,7 @@ test('migrations from 1/2/3 retain supported data; corrupt and future dismissals
   const directory = await mkdtemp(path.join(os.tmpdir(), 'anki-coverage-state-')), file = path.join(directory, 'state.json');
   try {
     for (const bad of [{ ...initialState(), dismissals: [dismiss(), dismiss()] }, { ...initialState(), dismissals: [dismiss('bad')] },
-      { ...initialState(), dismissals: [{ ...dismiss(), dismissedAt: 'not-a-date' }] }, { ...initialState(), schemaVersion: 9 }]) {
+      { ...initialState(), dismissals: [{ ...dismiss(), dismissedAt: 'not-a-date' }] }, { ...initialState(), schemaVersion: 10 }]) {
       const raw = JSON.stringify(bad); await writeFile(file, raw);
       await assert.rejects(StateStore.open(directory), /Invalid|Unsupported/); assert.equal(await readFile(file, 'utf8'), raw);
     }
