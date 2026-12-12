@@ -56,7 +56,7 @@ function setup(options: { catalogUnavailable?: boolean; initialGraphFailure?: bo
         if (toggleKind) state.generationSettings.enabledKinds = ["fact", "equation", "why", "steps", "apply", "discriminate"].filter(k => k === toggleKind.kind ? toggleKind.enabled : state.generationSettings.enabledKinds.includes(k));
       }
       if (name === "retryGeneration" && recovery) return recovery();
-      if (name === "preflight" || name === "retryGeneration") { await hold; return { ...structuredClone(options.estimate ?? preflight), settings: structuredClone(state.generationSettings), followsCheapSlot: !state.generationSettings.model }; }
+      if (name === "preflight" || name === "retryGeneration") { await hold; return { ...structuredClone(options.estimate ?? preflight), settings: structuredClone(state.generationSettings), followsStrongSlot: !state.generationSettings.model }; }
       if (name === "generate") state.generations.push({ id: "p1", status: "running", nodeIds: ["n_a"], skipped: [], settings: {}, createdAt: "", tasks: [
         { requestId: "r1", status: "running", input: {}, outputAllowance: 1200, sources: [{ nodeId: "n_a", name: "Alpha" }] }] });
       if (name === "cancelGeneration") { state.generations[0].status = "cancelled"; state.generations[0].tasks[0].status = "cancelled"; }
@@ -228,12 +228,12 @@ test("split runs disclose that earlier drafts and edits can be sent to the model
   } finally { await f.close(); }
 });
 
-test("writing needs a selection, defaults to the cheap model, confirms the estimate in a dialog, then starts once", async () => {
+test("writing needs a selection, defaults to the strong model, confirms the estimate in a dialog, then starts once", async () => {
   const f = setup();
   try {
     await f.panel.setScope(undefined); await tick();
-    assert.match(f.text(), /Model to write cards.*Blank uses the cheap model and its reasoning level\./s);
-    assert.doesNotMatch(f.text(), /LearnHarness cheap model/);
+    assert.match(f.text(), /Model to write cards.*Blank uses the strong model and its reasoning level\./s);
+    assert.doesNotMatch(f.text(), /LearnHarness strong model/);
     assert.equal(f.modelValue(), undefined, "the picker starts blank");
     const clear = () => [...f.write.querySelectorAll(".ab-model-row button")].find(b => b.textContent === "Clear") as unknown as HTMLButtonElement | undefined;
     assert.equal(clear(), undefined, "nothing to clear while blank");
@@ -251,7 +251,7 @@ test("writing needs a selection, defaults to the cheap model, confirms the estim
     assert.equal(clear(), undefined);
     f.button("Write cards for 1 idea").click(); await tick();
     assert.ok(f.dialog(), "estimate dialog opens");
-    assert.match(f.dialog()!.textContent!, /Up to 2.*writer \(cheap model\).*Model calls1, up to 3 with fixes.*CostNo estimate/s);
+    assert.match(f.dialog()!.textContent!, /Up to 2.*writer \(strong model\).*Model calls1, up to 3 with fixes.*CostNo estimate/s);
     const sent = [...f.dialog()!.querySelectorAll("dt")].find(term => term.textContent === "Sent to the model");
     assert.equal(sent?.nextElementSibling?.textContent, "Ideas, linked ideas, excerpts from source session messages, flag notes, and existing cards for these ideas");
     assert.equal(f.calls.some(c => c.name === "generate"), false);
@@ -571,6 +571,33 @@ test("session preflight keeps overlap, group choices and direct choices separate
     toggle(2).click();
     direct("Handled")[0]!.click();
     await estimate(2, { nodeIds: ["n_b", "n_e"], backfillNodeIds: [], flagScopes: [], independentNodeIds: ["n_b", "n_e"] }); await dismiss();
+    assert.equal(f.calls.some(c => c.name === "generate"), false);
+  } finally { await f.close(); }
+});
+
+test("the whole graph lists pending flag requests unticked and sends one only when the learner includes it", async () => {
+  const f = setup();
+  try {
+    f.graph.nodes.push({ ...f.graph.nodes[0], id: "n_b", name: "Beta", statement: "Beta follows from alpha.", statementHash: "b".repeat(64), coverage: coverage() });
+    f.graph.flags = [{ id: "f1", revision: "r1", note: "Ask about the exception", nodeIds: ["n_a", "n_b"], pendingNodeIds: ["n_a", "n_b"], sessionId: "s1", sessionTitle: "Session one" }];
+    await f.panel.setScope(undefined); await tick();
+    const toggle = () => f.ideas.querySelector<HappyInput>('input[aria-label="Include flag 1 request"]')!;
+    const direct = (name: string) => f.ideas.querySelector<HappyInput>(`input[aria-label="Select ${name} directly"]`)!;
+    const estimate = async (count: number, input: unknown) => {
+      f.button(`Write cards for ${count} ${count === 1 ? "idea" : "ideas"}`).click(); await tick();
+      assert.deepEqual(f.calls.filter(c => c.name === "preflight").at(-1)!.input, input);
+      f.button("Cancel").click(); await tick();
+    };
+    assert.equal(toggle().checked, false);
+    assert.match(toggle().closest("fieldset")!.textContent!, /Flag 1 from Session one · 2 candidates.*Ask about the exception.*0 of 2 included/);
+    assert.match(f.text(), /No ideas selected/);
+    assert.match(f.text(), /Flag requests waiting in your sessions start off here\. Include one to write its ideas with its note\./);
+    // A direct tick writes the idea on its own, with no flag scope or note.
+    direct("Alpha").click(); await tick();
+    await estimate(1, { nodeIds: ["n_a"], backfillNodeIds: [] });
+    // Including the request adds its shown candidates and its scope once; the direct tick stays separate.
+    toggle().click(); await tick();
+    await estimate(2, { nodeIds: ["n_a", "n_b"], backfillNodeIds: [], flagScopes: [{ id: "f1", revision: "r1", nodeIds: ["n_a", "n_b"] }], independentNodeIds: ["n_a"] });
     assert.equal(f.calls.some(c => c.name === "generate"), false);
   } finally { await f.close(); }
 });

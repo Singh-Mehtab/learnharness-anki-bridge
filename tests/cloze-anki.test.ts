@@ -11,6 +11,7 @@ import { DeliveryService } from '../src/anki/delivery.ts';
 import type { PublicSnapshot, SendResult } from '../src/anki/delivery.ts';
 import { CLOZE_CSS, CLOZE_FRONT, CLOZE_MODEL_NAME } from '../src/anki/note-type.ts';
 import { clozeTextField } from '../src/writer/cloze.ts';
+import { shown, shownRevision } from './shown-revisions.ts';
 
 interface Model { fields: string[]; css: string; isCloze: boolean; templates: Record<string, { Front: string; Back: string }> }
 interface Note { noteId: number; fields: Record<string, string>; deckName: string; modelName: string; tags: string[] }
@@ -78,7 +79,7 @@ test('FI-8: a mixed batch creates LearnHarness Cloze and sends each card with it
   try {
     const basic = await f.draft({ front: 'What is \\(\\hbar c\\) in MeV fm?', back: '\\(197.3\\)' });
     const cloze = await f.draft(HBAR);
-    await f.service.command('approve', { ids: [basic, cloze] });
+    await f.service.command('approve', shown(f.service.snapshot().cards, [basic, cloze]));
     const result = await f.send([basic, cloze]);
     assert.deepEqual(result.delivery.added, [basic, cloze]);
     const model = f.models.get(CLOZE_MODEL_NAME)!;
@@ -97,11 +98,43 @@ test('FI-8: a mixed batch creates LearnHarness Cloze and sends each card with it
   } finally { await f.close(); }
 });
 
+test('a mixed batch checks both note types before the first note, in either order', async () => {
+  for (const clozeFirst of [false, true]) {
+    const f = await fixture();
+    try {
+      const basic = await f.draft({ front: 'What is \\(\\hbar c\\) in MeV fm?', back: '\\(197.3\\)' });
+      const cloze = await f.draft(HBAR);
+      const ids = clozeFirst ? [cloze, basic] : [basic, cloze];
+      await f.service.command('approve', shown(f.service.snapshot().cards, ids));
+      f.models.set(CLOZE_MODEL_NAME, { isCloze: true, fields: ['Text', 'Extra', 'Source', 'LH_ID'], css: CLOZE_CSS, templates: {} });
+      await assert.rejects(f.send(ids), /LH_Node|field/i);
+      assert.equal(f.calls.filter(c => c.action === 'addNote').length, 0, `nothing sent, cloze first: ${clozeFirst}`);
+      assert.deepEqual(f.store.snapshot().cards.map(c => c.status), ['approved', 'approved']);
+    } finally { await f.close(); }
+  }
+});
+
+test('a batch that stops partway reports what was sent and what was not, and keeps the per-note check', async () => {
+  const f = await fixture();
+  try {
+    const first = await f.draft({ front: 'What is \\(\\hbar c\\) in MeV fm?', back: '\\(197.3\\)' });
+    const cloze = await f.draft(HBAR);
+    const last = await f.draft({ front: 'What is the electron rest energy in MeV?', back: '\\(0.511\\)' });
+    await f.service.command('approve', shown(f.service.snapshot().cards, [first, cloze, last]));
+    // The Cloze type passes the batch check, then loses a field in Anki after the first note.
+    const push = f.notes.push.bind(f.notes);
+    f.notes.push = (...added) => { const length = push(...added); f.models.get(CLOZE_MODEL_NAME)!.fields.pop(); return length; };
+    await assert.rejects(f.send([first, cloze, last]), /The batch of 3 cards stopped: 1 sent, 2 not sent\.$/);
+    assert.equal(f.notes.length, 1);
+    assert.deepEqual(f.store.snapshot().cards.map(c => c.status), ['sent', 'approved', 'approved']);
+  } finally { await f.close(); }
+});
+
 test('FI-8: a cloze card whose LH_ID finds a basic note reports a conflict and stays unsent (S22)', async () => {
   const f = await fixture();
   try {
     const card = await f.draft(HBAR);
-    await f.service.command('approve', { ids: [card] });
+    await f.service.command('approve', shown(f.service.snapshot().cards, [card]));
     // A basic package was imported in Anki without Mark as imported, then the card was switched.
     const existing: Note = { noteId: 9, fields: { Front: '<p>old</p>', Back: 'x', LH_ID: card }, deckName: 'Scratch', modelName: 'LearnHarness Basic', tags: [] };
     f.notes.push(structuredClone(existing));
@@ -126,7 +159,7 @@ test('FI-8 (round 1, S1): a note of the other plugin type is refused even with a
   const f = await fixture();
   try {
     const card = await f.draft(HBAR);
-    await f.service.command('approve', { ids: [card] });
+    await f.service.command('approve', shown(f.service.snapshot().cards, [card]));
     // LearnHarness Basic with a Text field added by hand is still a basic note.
     const existing: Note = { noteId: 9, fields: { Front: '<p>old</p>', Back: 'x', Text: '', LH_ID: card }, deckName: 'Scratch', modelName: 'LearnHarness Basic', tags: [] };
     f.notes.push(structuredClone(existing));
@@ -153,7 +186,7 @@ test('a Basic model named LearnHarness Cloze cannot be adopted as Cloze or used 
   const f = await fixture();
   try {
     const id = await f.draft(HBAR);
-    await f.service.command('approve', { ids: [id] });
+    await f.service.command('approve', shown(f.service.snapshot().cards, [id]));
     const fields = ['Text', 'Extra', 'Source', 'LH_ID', 'LH_Node'];
     f.models.set(CLOZE_MODEL_NAME, { isCloze: false, fields, css: CLOZE_CSS, templates: {} });
     f.notes.push({ noteId: 9, modelName: CLOZE_MODEL_NAME, fields: { Text: 'Old Basic card', LH_ID: id }, deckName: 'Scratch', tags: [] });
@@ -169,7 +202,7 @@ test('an interrupted Cloze delivery reconciles after a note type rename', async 
   const f = await fixture();
   try {
     const id = await f.draft(HBAR);
-    await f.service.command('approve', { ids: [id] });
+    await f.service.command('approve', shown(f.service.snapshot().cards, [id]));
     await f.send([id]);
     const state = structuredClone(f.store.snapshot());
     Object.assign(state.cards[0]!, { status: 'sending', noteId: undefined, presence: undefined });
@@ -188,7 +221,7 @@ test('FI-8: Settings repair and styling actions take an explicit note type', asy
   const f = await fixture();
   try {
     const card = await f.draft(HBAR);
-    await f.service.command('approve', { ids: [card] });
+    await f.service.command('approve', shown(f.service.snapshot().cards, [card]));
     await f.send([card]);
     const destination = f.service.snapshot().destination;
     const model = f.models.get(CLOZE_MODEL_NAME)!;
@@ -216,19 +249,19 @@ test('FI-8: manual cloze cards and edits use the shared checks; a format-only sw
     // A basic card whose front already reads as a statement switches without a text change.
     const femto = await f.draft({ kind: 'fact', front: 'The prefix femto- means {{blank}}.', back: '\\(10^{-15}\\)' });
     assert.equal(f.store.snapshot().cards[1]!.format, undefined);
-    await f.service.command('edit', { id: femto, front: 'The prefix femto- means {{blank}}.', back: '\\(10^{-15}\\)', extra: '', format: 'cloze' });
+    await f.service.command('edit', { id: femto, revision: shownRevision(f.service.snapshot().cards, femto), front: 'The prefix femto- means {{blank}}.', back: '\\(10^{-15}\\)', extra: '', format: 'cloze' });
     assert.equal(f.store.snapshot().cards[1]!.format, 'cloze');
     // An edit without format keeps it; switching back to basic drops it.
-    await f.service.command('edit', { id: femto, front: 'The prefix femto- means {{blank}}.', back: '\\(10^{-15}\\)', extra: '' });
+    await f.service.command('edit', { id: femto, revision: shownRevision(f.service.snapshot().cards, femto), front: 'The prefix femto- means {{blank}}.', back: '\\(10^{-15}\\)', extra: '' });
     assert.equal(f.store.snapshot().cards[1]!.format, 'cloze');
-    await f.service.command('edit', { id: femto, front: 'What does femto- mean?', back: '\\(10^{-15}\\)', extra: '', format: 'basic' });
+    await f.service.command('edit', { id: femto, revision: shownRevision(f.service.snapshot().cards, femto), front: 'What does femto- mean?', back: '\\(10^{-15}\\)', extra: '', format: 'basic' });
     assert.equal('format' in f.store.snapshot().cards[1]!, false);
     // A raw-TeX back is valid for a cloze card even though it isn't valid Markdown alone.
-    await f.service.command('edit', { id: card, front: 'Generating function: \\(a_n = {{blank}}\\)', back: 'n![z^n](1-z)^{-1}', extra: '' });
+    await f.service.command('edit', { id: card, revision: shownRevision(f.service.snapshot().cards, card), front: 'Generating function: \\(a_n = {{blank}}\\)', back: 'n![z^n](1-z)^{-1}', extra: '' });
     // Sent cards can't switch.
-    await f.service.command('approve', { ids: [card] });
+    await f.service.command('approve', shown(f.service.snapshot().cards, [card]));
     await f.send([card]);
-    await assert.rejects(f.service.command('edit', { id: card, front: 'x', back: 'y', extra: '', format: 'basic' }), /sent/);
+    await assert.rejects(f.service.command('edit', { id: card, revision: shownRevision(f.service.snapshot().cards, card), front: 'x', back: 'y', extra: '', format: 'basic' }), /sent/);
   } finally { await f.close(); }
 });
 
@@ -237,7 +270,7 @@ test('round 3 S9 and S10: ambiguous renamed cloze is not adopted as basic; incon
   const f = await fixture();
   try {
     const card = await f.draft({ kind: 'fact', front: 'Question?', back: 'Answer' });
-    await f.service.command('approve', { ids: [card] });
+    await f.service.command('approve', shown(f.service.snapshot().cards, [card]));
     f.notes.push({ noteId: 9, fields: { Front: 'x', Text: '{{c1::x}}', LH_ID: card }, deckName: 'Scratch', modelName: 'Renamed Cloze', tags: [] });
     await assert.rejects(f.send([card]), /model was not found/);
     f.models.set('Renamed Cloze', { isCloze: true, fields: ['Front', 'Text', 'LH_ID'], css: '', templates: {} });

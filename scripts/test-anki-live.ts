@@ -10,6 +10,7 @@ import { StateStore } from '../src/anki/state.ts';
 import { DeliveryService } from '../src/anki/delivery.ts';
 import { spawn } from 'node:child_process';
 import type { PublicSnapshot } from '../src/anki/delivery.ts';
+import { shown } from '../tests/shown-revisions.ts';
 
 const args = process.argv.slice(2);
 const option = (name: string) => { const i = args.indexOf(name); return i < 0 ? '' : args[i + 1] ?? ''; };
@@ -38,13 +39,13 @@ try {
   const front = `Run ${run}: what is conserved in an isolated collision?`;
   const first = await draft(front, 'Momentum.');
   await assert.rejects(service.command('send', { ids: [first], deck, expectedDestination }), /Approve/);
-  await service.command('approve', { ids: [first] });
+  await service.command('approve', shown(service.snapshot().cards, [first]));
   await service.command('send', { ids: [first], deck, expectedDestination });
   assert.equal(service.snapshot().cards[0].status, 'sent');
   evidence.push('owned note type creation/check, new deck and single-note delivery');
   const second = await draft(front, 'An intentionally duplicate front.');
   const third = await draft(`Run ${run}: evaluate $x_i^2$ for $x_i=3$.\n\n\`\`\`python\nif True:\n    print("<safe>")\n\`\`\``, '$9$');
-  await service.command('approve', { ids: [second, third] });
+  await service.command('approve', shown(service.snapshot().cards, [second, third]));
   await service.command('send', { ids: [second, third], deck, expectedDestination });
   assert.equal(service.snapshot().cards[1].status, 'failed');
   assert.equal(service.snapshot().cards[2].status, 'sent');
@@ -57,7 +58,7 @@ try {
   // Remove only the hidden metadata field in this confirmed throwaway note type.
   await client.call('modelFieldRemove', { modelName: MODEL_NAME, fieldName: 'LH_ID' });
   const fourth = await draft(`Run ${run}: which metadata identifies a delivery?`, 'A UUID.');
-  await service.command('approve', { ids: [fourth] });
+  await service.command('approve', shown(service.snapshot().cards, [fourth]));
   await assert.rejects(service.command('send', { ids: [fourth], deck, expectedDestination }), /LH_ID|field/i);
   await service.command('repairFields', { expectedDestination });
   await service.command('send', { ids: [fourth], deck, expectedDestination });
@@ -65,7 +66,7 @@ try {
   evidence.push('real missing-field block and explicit add-only repair');
   // Kill a real bridge process at the write boundary after real Anki accepted addNote.
   const crashId = await draft(`Run ${run}: what survives a process crash?`, 'A durable delivery UUID.');
-  await service.command('approve', { ids: [crashId] });
+  await service.command('approve', shown(service.snapshot().cards, [crashId]));
   await service.close();
   const child = spawn(process.execPath, ['--input-type=module', '-e', `
     import { StateStore } from ${JSON.stringify(new URL('../src/anki/state.ts', import.meta.url).href)};

@@ -236,6 +236,13 @@ export function clozeProblems(card: DraftCard): string[] {
   if (place.where === "math" && !balancedBraces(back)) {
     problems.push("the hidden part must be a whole TeX group: its { and } must balance");
   }
+  if (place.where === "math") {
+    // A balanced answer can still sit in broken maths, such as an extra } after the blank.
+    const { start, end, open, close } = place.segment;
+    if (!balancedBraces(front.slice(start + open.length, end - close.length).replace(BLANK, "x"))) {
+      problems.push("the maths around the blank must balance its { and }");
+    }
+  }
   if (place.where === "prose") {
     // C5: each side of the blank must be well formed on its own, or Anki shows
     // half a maths segment when the answer is hidden.

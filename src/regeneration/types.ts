@@ -1,6 +1,7 @@
 import type { Card, State } from '../anki/state.ts';
 import { packageRevision } from '../anki/package-revision.ts';
 import { CLOZE_KINDS, isStoredKind, type EarlierRepeatCandidate, type StoredCardKind } from '../writer/types.ts';
+import { activeCloze, validGenerationSettings, type GenerationSettings } from '../generation/types.ts';
 
 export const REWRITE_INSTRUCTION_LIMIT = 300;
 export type Replacement = Pick<Card, 'front' | 'back' | 'extra' | 'format' | 'possibleRepeatOf' | 'possibleRepeatFingerprint'> & { kind: StoredCardKind };
@@ -15,9 +16,17 @@ export interface Regeneration extends RegenerationReview {
   cardId: string;
   revision: string;
   instruction: string;
+  modelSpec?: { provider: string; id: string; thinkingLevel?: string };
+  /** Writer settings the learner confirmed with the estimate, Cloze resolved. The job and its
+   *  Write anyway use these, not the current settings. Absent in requests from earlier builds. */
+  settings?: GenerationSettings;
+  confirmedInputTokens?: number;
   workerBinding?: string;
   writeAnyway?: true;
 }
+
+/** Settings as a rewrite confirms them: a missing Cloze value becomes the current default. */
+export const confirmedSettings = (settings: GenerationSettings): GenerationSettings => ({ ...settings, cloze: activeCloze(settings) });
 
 export function canRegenerate(card: Card): boolean {
   if (card.noteId !== undefined || card.presence !== undefined || !['draft', 'approved', 'failed'].includes(card.status)) return false;
@@ -42,10 +51,17 @@ export function validateRegenerations(value: unknown, cardIds: ReadonlySet<strin
       || r.error !== undefined && typeof r.error !== 'string'
       || !['queued', 'running', 'ready', 'repeatSkipped', 'resultPending', 'failed'].includes(r.status)
       || r.writeAnyway !== undefined && r.writeAnyway !== true
+      || r.confirmedInputTokens !== undefined && (!Number.isSafeInteger(r.confirmedInputTokens) || r.confirmedInputTokens <= 0)
+      || r.settings !== undefined && (!validGenerationSettings(r.settings) || r.settings.cloze === undefined)
       || ((r.status === 'repeatSkipped') !== (r.repeatSkip !== undefined))
       || r.workerBinding !== undefined && (typeof r.workerBinding !== 'string' || !/^[\da-f]{64}$/.test(r.workerBinding))
       || (['running', 'ready', 'resultPending'].includes(r.status) && !r.workerBinding)
       || ((r.status === 'ready') !== (r.replacement !== undefined))) return false;
+    if (r.modelSpec !== undefined) {
+      const m = r.modelSpec;
+      if (!m || typeof m !== 'object' || Array.isArray(m) || typeof m.provider !== 'string' || !m.provider
+        || typeof m.id !== 'string' || !m.id || (m.thinkingLevel !== undefined && typeof m.thinkingLevel !== 'string')) return false;
+    }
     if (r.repeatSkip !== undefined) {
       const c = r.repeatSkip;
       if (!c || typeof c !== 'object' || typeof c.id !== 'string' || !c.id || c.id === r.cardId || !cardIds.has(c.id)

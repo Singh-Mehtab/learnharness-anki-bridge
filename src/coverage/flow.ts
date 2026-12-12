@@ -25,6 +25,8 @@ export interface Coverage {
 }
 export interface CoverageSource { id: string; name: string; statement: string; statementHash: string }
 export interface CoverageNode extends CoverageSource { cards: CardCounts; coverage: Coverage }
+/** A reply flag with ideas still waiting for cards. The whole-graph picker lists it, off by default. */
+export interface PendingFlag { id: string; revision: string; note: string; nodeIds: string[]; pendingNodeIds: string[]; sessionId: string; sessionTitle: string }
 export interface CoverageContext {
   nodes: CoverageNode[];
   missing: CoverageNode[];
@@ -32,6 +34,8 @@ export interface CoverageContext {
   paired: boolean;
   pairingWarning: boolean;
   pairingKey: string;
+  /** coverageContext only: flag requests across the graph that still have ideas waiting. */
+  flags?: PendingFlag[];
 }
 export interface CoverageSelectable { id: string; cards: CardCounts; coverage?: Coverage }
 export const isWaitingCard = (card: Pick<Card, 'status' | 'noteId'>): boolean =>

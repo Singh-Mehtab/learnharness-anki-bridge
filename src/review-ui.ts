@@ -43,6 +43,18 @@ function previewText(key: "front" | "back" | "extra", fields: Fields): string {
 }
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const words = (text: string) => text.trim().split(/\s+/u).filter(Boolean).length;
+interface ModelSummary {
+  model?: { id: string; thinkingLevel?: string };
+  modelName?: string;
+  followsStrongSlot?: boolean;
+}
+interface RewritePreflight extends ModelSummary {
+  preflightId: string;
+  estimatedCost: number | null;
+}
+function formatPreflightModel(p: ModelSummary): string {
+  return `${p.modelName ?? p.model?.id ?? ""}${p.model?.thinkingLevel ? `, ${p.model.thinkingLevel} reasoning` : ""}${p.followsStrongSlot ? " (strong model)" : ""}`;
+}
 
 const STATUS: Record<Card["status"], { text: string; tone: "neutral" | "good" | "warn" | "bad" | "info" }> = {
   draft: { text: "Draft", tone: "neutral" }, approved: { text: "Approved", tone: "good" }, sending: { text: "Unconfirmed", tone: "warn" },
@@ -97,6 +109,8 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
   /** Counts format switches per card, so a switch redraws its row. */
   const switches = new Map<string, number>();
   const editing = new Set<string>();
+  /** The card revision each open editor started from. Save names it, so an edit never overwrites a change made elsewhere. */
+  const editBase = new Map<string, string>();
   /** Cards whose save is in flight. Their editors stay read-only across re-renders. */
   const saving = new Set<string>();
   let packageMarkInFlight = false;
@@ -136,7 +150,7 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
     revealPanel(icon, text, actionsBox);
   }
   async function dropCard(card: Card): Promise<string> {
-    const next = await call("drop", { ids: [card.id] });
+    const next = await shownCall("drop", { ids: [card.id], revisions: [regenerationRevision(card)] });
     edits.delete(card.id);
     if (!alive() || next.durabilityWarning || next.cards.some(c => c.nodeId === card.nodeId && isWaitingCard(c))) return "Card dropped.";
     // Dropping is already saved. A failed coverage read must not report it as a failed drop.
@@ -258,6 +272,14 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
         // A failed or stale action can still leave a different saved snapshot.
         try { const fresh = await ctx.call<Snapshot>("snapshot"); if (alive()) { state = fresh; await options.onChanged(); } } catch { /* Keep the send error. */ }
       }
+      throw error;
+    }
+  }
+  /** Approve, Save and Drop send the revisions on screen. After a rejection, refresh to show what changed. */
+  async function shownCall(name: "approve" | "drop" | "edit", input: unknown): Promise<Snapshot> {
+    try { return await call(name, input); }
+    catch (error) {
+      try { const fresh = await ctx.call<Snapshot>("snapshot"); if (alive()) { state = fresh; await options.onChanged(); } } catch { /* Keep the action error. */ }
       throw error;
     }
   }
@@ -485,7 +507,7 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
       const ok = await confirmDialog(ctx, signal, { title: "Approve all drafts", confirm: "Approve",
         body: `Check the answers before approving these ${plural(drafts.length, "draft")}. Approving does not send cards to Anki.` });
       if (!ok || !alive()) return;
-      await call("approve", { ids: drafts.map(c => c.id) });
+      await shownCall("approve", { ids: drafts.map(c => c.id), revisions: drafts.map(c => regenerationRevision(c)) });
       return `Approved ${plural(drafts.length, "card")}.`;
     }, true) });
     menuSlot.replaceChildren();
@@ -508,12 +530,12 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
           if (ids.length) await ctx.call("show", { ids });
         }) },
         { key: "drop", label: `Drop all unsent cards (${unsentCount})`, disabled: !unsentCount, onSelect: () => run(async () => {
-          const ids = unsentCards().map(c => c.id);
+          const cards = unsentCards(), ids = cards.map(c => c.id);
           if (!ids.length) return;
           const ok = await confirmDialog(ctx, signal, { title: "Drop all unsent cards", confirm: "Drop cards", destructive: true,
             body: `Drop ${plural(ids.length, "unsent card")}?` });
           if (!ok || !alive()) return;
-          await call("drop", { ids });
+          await shownCall("drop", { ids, revisions: cards.map(c => regenerationRevision(c)) });
           for (const id of ids) { edits.delete(id); editing.delete(id); }
           return `Dropped ${plural(ids.length, "card")}.`;
         }) },
@@ -605,7 +627,10 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
     }
     const importedConflict = card.status === "imported" && editing.has(card.id);
     const rewriteConflict = !!card.regeneration && editing.has(card.id);
-    const editConflict = importedConflict || rewriteConflict;
+    // Typed edits stay for copying when another view changes the card. An untouched editor follows the change.
+    if (editing.has(card.id) && !edits.has(card.id)) editBase.set(card.id, regenerationRevision(card));
+    const changedConflict = !importedConflict && !rewriteConflict && editing.has(card.id) && editBase.get(card.id) !== regenerationRevision(card);
+    const editConflict = importedConflict || rewriteConflict || changedConflict;
     const editable = editConflict || (!card.regeneration && ["draft", "approved", "failed"].includes(card.status) && card.noteId === undefined);
     if (!editable) { edits.delete(card.id); beforeSwitch.delete(card.id); editing.delete(card.id); }
     const isEditing = editable && editing.has(card.id);
@@ -627,6 +652,7 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
     const notices: string[] = [];
     if (importedConflict) notices.push("This card was marked imported in another view. Copy your unsaved edits before cancelling; they cannot be saved to this imported card.");
     if (rewriteConflict) notices.push("A rewrite was queued in another view. Copy your unsaved edits before cancelling to review the rewrite.");
+    if (changedConflict) notices.push("This card changed in another view. Copy your unsaved edits before cancelling to see the current card.");
     if (card.lastError) notices.push(card.lastError);
     if (card.sourceMissing) notices.push("Source idea wasn't found in this graph snapshot. Check the card before approving.");
     else if (card.sourceChanged) notices.push("Idea changed since this card was written.");
@@ -702,7 +728,7 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
     let footerActions: ButtonHandle[] | undefined;
     function renderFooterActions(status: Card["status"]): ButtonHandle[] {
       const actions: ButtonHandle[] = [];
-      if (status === "draft") actions.push(button(ctx, right, s, { label: "Approve", onClick: () => run(async () => { await call("approve", { ids: [card.id] }); }, true) }));
+      if (status === "draft") actions.push(button(ctx, right, s, { label: "Approve", onClick: () => run(async () => { await shownCall("approve", { ids: [card.id], revisions: [regenerationRevision(card)] }); }, true) }));
       if (status === "approved") actions.push(button(ctx, right, s, { label: "Approved", variant: "outline", title: "Click to return to Draft", onClick: () => run(async () => { await call("unapprove", { id: card.id }); }, true) }));
       if (status === "approved" || status === "failed") actions.push(button(ctx, right, s, { label: status === "failed" ? "Retry send" : "Send this card", onClick: () => run(() => send([card.id])) }));
       return actions;
@@ -742,7 +768,7 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
           try {
             const now = edits.get(card.id) ?? card, changed = !saved();
             // Basic edits send what 0.9.0 sent; a cloze card or a switch names its format.
-            if (changed) await call("edit", { id: card.id, front: now.front, back: now.back, extra: now.extra, ...(now.format || card.format ? { format: now.format ?? "basic" } : {}) });
+            if (changed) await shownCall("edit", { id: card.id, revision: editBase.get(card.id), front: now.front, back: now.back, extra: now.extra, ...(now.format || card.format ? { format: now.format ?? "basic" } : {}) });
             edits.delete(card.id); beforeSwitch.delete(card.id); editing.delete(card.id);
             return card.status === "draft" || !changed ? "" : "Saved as draft. Approve again.";
           } finally {
@@ -752,7 +778,7 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
           }
         }) });
       } else {
-        button(ctx, left, s, { label: "Edit", onClick: () => { if (packageMarkInFlight) return; editing.add(card.id); feedback.show(""); render(); article.ownerDocument.querySelector<HTMLTextAreaElement>(`[data-keep="card-${card.id}-front"]`)?.focus(); } });
+        button(ctx, left, s, { label: "Edit", onClick: () => { if (packageMarkInFlight) return; editing.add(card.id); editBase.set(card.id, regenerationRevision(card)); feedback.show(""); render(); article.ownerDocument.querySelector<HTMLTextAreaElement>(`[data-keep="card-${card.id}-front"]`)?.focus(); } });
         button(ctx, left, s, { label: "Drop", onClick: () => run(() => dropCard(card)) });
         footerActions = renderFooterActions(card.status);
       }
@@ -765,12 +791,21 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
     }
     if (!rewrite || rewriteConflict) article.append(foot);
     if (rewrite && !rewriteConflict) article.append(rewriteDecision(ctx, s, rewrite, name => run(async () => {
+      if (name === "rewriteAnyway") {
+        const p = await ctx.call<RewritePreflight>("preflightRewriteAnyway", { id: card.id, requestId: rewrite.requestId });
+        if (!alive() || !(await confirmRewrite("Write anyway", p)) || !alive()) return;
+        await call("rewriteAnyway", { id: card.id, requestId: rewrite.requestId, preflightId: p.preflightId });
+        return;
+      }
       await call(name, { id: card.id, requestId: rewrite.requestId });
       if (name === "acceptRegeneration") return "Replacement saved as a draft. Approve it before sending.";
       if (name === "keepOriginalCard") return "Original kept.";
     }, true)));
     else if (editable && !isEditing && card.canRegenerate) article.append(rewriteForm(ctx, s, instruction => run(async () => {
-      await call("regenerateCard", { id: card.id, revision: regenerationRevision(card), instruction });
+      const revision = regenerationRevision(card);
+      const p = await ctx.call<RewritePreflight>("preflightRegeneration", { id: card.id, revision, instruction });
+      if (!alive() || !(await confirmRewrite("Queue rewrite", p)) || !alive()) return;
+      await call("regenerateCard", { id: card.id, revision, instruction, preflightId: p.preflightId });
     }, true)));
     return { article, updateStatus: (status: Card["status"]) => {
       if (card.status === status) return;
@@ -860,13 +895,23 @@ export function mountReview(ctx: PluginFrontendContext, host: HTMLElement, signa
       cursor = row.view.article.nextElementSibling;
     }
   }
+  async function confirmRewrite(title: string, p: RewritePreflight): Promise<boolean> {
+    const body = el("div", undefined, "ab-estimate");
+    const facts = el("dl", undefined, "ab-facts");
+    const cost = p.estimatedCost === null ? "No cost estimate available." : `About $${p.estimatedCost.toFixed(4)}, first attempt`;
+    facts.append(el("dt", "Model"), el("dd", formatPreflightModel(p)), el("dt", "Cost"), el("dd", cost));
+    const keeps = title === "Write anyway" ? "It uses the same model, card types, Cloze setting and Writer notes as the skipped rewrite."
+      : "The rewrite keeps this model and your current card types, Cloze setting and Writer notes, even if you change them while it waits.";
+    body.append(facts, el("p", `${keeps} The original card stays unchanged until you accept a replacement.`, "ab-muted"));
+    return confirmDialog(ctx, signal, { title, confirm: title, body });
+  }
   async function writeAnyway(ref: EarlierRepeatSkipRef): Promise<string> {
-    const p = await ctx.call<{ preflightId: string; modelName: string; estimatedCost: number | null; batches: unknown[]; skipped: { reason: string }[] }>("preflightWriteAnyway", ref);
+    const p = await ctx.call<RewritePreflight & { batches: unknown[]; skipped: { reason: string }[] }>("preflightWriteAnyway", ref);
     if (!alive()) return "";
     if (p.batches.length !== 1) throw new Error(p.skipped[0]?.reason ?? "This idea cannot fit one writer call.");
     const cost = p.estimatedCost === null ? "No cost estimate available." : `Estimated first-attempt cost: $${p.estimatedCost.toFixed(4)}.`;
     const ok = await confirmDialog(ctx, signal, { title: "Write anyway", confirm: "Write anyway",
-      body: `Try writing one card for this idea using ${p.modelName}. ${cost} The model gets the idea, its writing context, and any earlier card candidates that fit. It can still flag repeats and apply the other writing rules.` });
+      body: `Try writing one card for this idea using ${formatPreflightModel(p)}. ${cost} The model gets the idea, its writing context, and any earlier card candidates that fit. It can still flag repeats and apply the other writing rules.` });
     if (!ok || !alive()) return "";
     await call("generate", { preflightId: p.preflightId });
     return "Writing one card for this idea…";

@@ -19,6 +19,7 @@ import { Window } from 'happy-dom';
 import { mountReview } from '../src/review-ui.ts';
 import { fakeUi } from './fake-ui.ts';
 import type { PluginFrontendContext } from '../sdk/index.d.ts';
+import { shown, shownRevision } from './shown-revisions.ts';
 
 const result = (nodeIds: string[], skip: string[] = []) => ({ targets: nodeIds.map(nodeId => skip.includes(nodeId)
   ? { nodeId, cards: [], skipReason: 'Nothing worth testing beyond the statement.' }
@@ -30,23 +31,23 @@ async function withHost(run: (host: FakeHost, directory: string) => Promise<void
 }
 const statePath = (directory: string) => path.join(directory, 'state.json');
 
-test('preflight follows the cheap slot unless overridden, needs an available model and starts no model work', () => withHost(async (host, directory) => {
+test('preflight follows the strong slot unless overridden, needs an available model and starts no model work', () => withHost(async (host, directory) => {
   const c = host.context(directory); const close = await activate(c.ctx);
   try {
     const snap = await c.call('generationStatus');
     assert.deepEqual(snap.generationSettings, { cardsPerNode: 2, enabledKinds: ['fact', 'equation'], model: null });
-    await assert.rejects(c.call('preflight', { nodeIds: ['n_a'] }), /cheap model/);
-    // Default: the host's cheap slot with its thinking level, like core Flashcards.
+    await assert.rejects(c.call('preflight', { nodeIds: ['n_a'] }), /strong model/);
+    // Default: the host's strong slot with its thinking level.
     (host.catalog.models[0] as { supportedLevels?: string[] }).supportedLevels = ['low', 'medium'];
-    host.catalog.slots.cheap = { model: { provider: 'scratch', id: 'writer' }, thinkingLevel: 'medium' };
-    const cheap = await c.call('preflight', { nodeIds: ['n_a'] });
-    assert.deepEqual(cheap.model, { provider: 'scratch', id: 'writer', thinkingLevel: 'medium' });
-    assert.equal(cheap.followsCheapSlot, true);
-    host.catalog.slots.cheap.thinkingLevel = 'high';
+    host.catalog.slots.strong = { model: { provider: 'scratch', id: 'writer' }, thinkingLevel: 'medium' };
+    const strong = await c.call('preflight', { nodeIds: ['n_a'] });
+    assert.deepEqual(strong.model, { provider: 'scratch', id: 'writer', thinkingLevel: 'medium' });
+    assert.equal(strong.followsStrongSlot, true);
+    host.catalog.slots.strong.thinkingLevel = 'high';
     await assert.rejects(c.call('preflight', { nodeIds: ['n_a'] }), /does not support.*high/);
-    host.catalog.slots.cheap = { model: { provider: 'scratch', id: 'missing' } };
-    await assert.rejects(c.call('preflight', { nodeIds: ['n_a'] }), /cheap model slot is unavailable/);
-    host.catalog.slots.cheap = null;
+    host.catalog.slots.strong = { model: { provider: 'scratch', id: 'missing' } };
+    await assert.rejects(c.call('preflight', { nodeIds: ['n_a'] }), /strong model slot is unavailable/);
+    host.catalog.slots.strong = null;
     await assert.rejects(c.call('generationSettings', { cardsPerNode: 5 }), /1–4/);
     await assert.rejects(c.call('generationSettings', { enabledKinds: [] }), /1–4/);
     await c.call('generationSettings', { model: { provider: 'scratch', id: 'missing' } });
@@ -96,13 +97,13 @@ test('a supported pinned reasoning level survives activation and reaches the wor
   } finally { await stop(); }
 }));
 
-test('defaults carry the cheap slot’s thinking through confirmation, worker start and durable history', () => withHost(async (host, directory) => {
+test('defaults carry the strong slot’s thinking through confirmation, worker start and durable history', () => withHost(async (host, directory) => {
   const c = host.context(directory), close = await activate(c.ctx);
   try {
     (host.catalog.models[0] as { supportedLevels?: string[] }).supportedLevels = ['low', 'medium'];
-    host.catalog.slots.cheap = { model: { provider: 'scratch', id: 'writer' }, thinkingLevel: 'low' };
+    host.catalog.slots.strong = { model: { provider: 'scratch', id: 'writer' }, thinkingLevel: 'low' };
     const stale = await c.call('preflight', { nodeIds: ['n_a'] });
-    host.catalog.slots.cheap.thinkingLevel = 'medium';
+    host.catalog.slots.strong.thinkingLevel = 'medium';
     await assert.rejects(c.call('generate', { preflightId: stale.preflightId }), /stale/);
     const p = await c.call('preflight', { nodeIds: ['n_a'] });
     await c.call('generate', { preflightId: p.preflightId });
@@ -119,6 +120,31 @@ test('defaults carry the cheap slot’s thinking through confirmation, worker st
     assert.deepEqual(saved.generations[0].modelSpec, start.model);
     assert.deepEqual(saved.generations[0].tasks[0].input, input);
     assert.equal(saved.cards[0].kind, 'equation');
+  } finally { await close(); }
+}));
+
+test('preflight refuses when strong slot is unset even if cheap slot is available', () => withHost(async (host, directory) => {
+  const c = host.context(directory), close = await activate(c.ctx);
+  try {
+    host.catalog.slots.strong = null;
+    host.catalog.slots.cheap = { model: { provider: 'scratch', id: 'free' } };
+    await assert.rejects(
+      c.call('preflight', { nodeIds: ['n_a'] }),
+      { message: 'Set a strong model in LearnHarness settings, or choose a model for Anki Bridge.' },
+    );
+    assert.equal(host.workers.starts.length, 0);
+  } finally { await close(); }
+}));
+
+test('preflight uses the strong slot rather than the cheap slot when both are set', () => withHost(async (host, directory) => {
+  const c = host.context(directory), close = await activate(c.ctx);
+  try {
+    host.catalog.slots.strong = { model: { provider: 'scratch', id: 'writer' } };
+    host.catalog.slots.cheap = { model: { provider: 'scratch', id: 'free' } };
+    const p = await c.call('preflight', { nodeIds: ['n_a'] });
+    assert.deepEqual(p.model, { provider: 'scratch', id: 'writer' });
+    assert.equal(p.followsStrongSlot, true);
+    assert.equal(host.workers.starts.length, 0);
   } finally { await close(); }
 }));
 
@@ -249,9 +275,9 @@ for (const mode of ['edit during writing', 'drop before restart'] as const) {
       assert.match(host.workers.starts[1].prompt, /Earlier drafts from this run/);
       const draft = (await c.call('generationStatus')).cards[0];
       if (mode === 'edit during writing') {
-        await c.call('edit', { id: draft.id, front: 'What was measured during the second experiment?', back: 'Temperature.' });
+        await c.call('edit', { id: draft.id, revision: shownRevision((await c.call('snapshot')).cards, draft.id), front: 'What was measured during the second experiment?', back: 'Temperature.' });
       } else {
-        await c.call('drop', { ids: [draft.id] });
+        await c.call('drop', shown((await c.call('snapshot')).cards, [draft.id]));
         await close();
         // Recreate a crash after acceptance but before the task ID save.
         const saved = JSON.parse(await readFile(statePath(directory), 'utf8'));
@@ -286,7 +312,7 @@ test('marking an earlier draft imported does not invalidate a running request', 
     await until(() => host.workers.starts.length === 2);
     assert.match(host.workers.starts[1].prompt, /Earlier drafts from this run/);
     const card = (await c.call('generationStatus')).cards[0];
-    await c.call('approve', { ids: [card.id] });
+    await c.call('approve', shown((await c.call('snapshot')).cards, [card.id]));
     await c.call('markImported', { ids: [card.id], fingerprints: [packageFingerprint(card)], deck: 'Synthetic' });
     host.workers.succeed('task-2', { targets: [{ nodeId: 'n_b', cards: [{ kind: 'fact', front: 'What type of system conserves beta?', back: 'Closed system.' }] }] });
     await until(async () => (await c.call('generationStatus')).generations[0].status !== 'running');
@@ -397,14 +423,14 @@ test('confirmed generation applies validated results once as editable drafts wit
     assert.equal(snap.generations[0].tasks[0].status, 'applied');
     assert.equal(snap.generations[0].tasks[0].result.targets[1].skipReason, 'Nothing worth testing beyond the statement.');
     // Generated drafts use the normal edit/drop/approve flow.
-    await c.call('edit', { id: card.id, front: 'Edited?', back: 'Yes.' });
+    await c.call('edit', { id: card.id, revision: shownRevision((await c.call('snapshot')).cards, card.id), front: 'Edited?', back: 'Yes.' });
     host.nodes[0].statement = 'Alpha implies beta under assumption B.';
     snap = await c.call('generationStatus');
     assert.equal(snap.cards[0].sourceChanged, true); assert.equal(snap.cards[0].front, 'Edited?');
     host.nodes = host.nodes.slice(1);
     snap = await c.call('generationStatus');
     assert.equal(snap.cards[0].sourceMissing, true); assert.equal(snap.cards[0].sourceChanged, false);
-    await c.call('drop', { ids: [card.id] });
+    await c.call('drop', shown((await c.call('snapshot')).cards, [card.id]));
     await assert.rejects(c.call('approve', { ids: [card.id] }), /Only unsent/);
     await assert.rejects(c.call('generate', { preflightId: 'unknown' }), /expired/);
   } finally { await close(); }
@@ -495,7 +521,7 @@ test('restart applies finished host results exactly once and interrupts unfinish
   let snap = await c.call('generationStatus');
   assert.equal(snap.cards.length, 1); assert.equal(snap.generations[0].status, 'completed');
   const id = snap.cards[0].id;
-  await c.call('drop', { ids: [id] });
+  await c.call('drop', shown((await c.call('snapshot')).cards, [id]));
   await close();
   c = host.context(directory); close = await activate(c.ctx);
   snap = await c.call('generationStatus');
@@ -753,7 +779,7 @@ test('cross-request omissions use exact live content and preserve distinct cards
     host.workers.succeed('task-1', { targets: [{ nodeId: 'n_a', cards: [duplicate] }] });
     await until(() => host.workers.starts.length === 2);
     const first = (await c.call('generationStatus')).cards[0];
-    await c.call('approve', { ids: [first.id] });
+    await c.call('approve', shown((await c.call('snapshot')).cards, [first.id]));
     const fullResult = { targets: [{ nodeId: 'n_b', cards: [duplicate, ...distinct] }] };
     host.workers.succeed('task-2', fullResult);
     await until(async () => (await c.call('generationStatus')).generations[0].status === 'completed');
@@ -781,8 +807,8 @@ test('cross-request omissions use exact live content and preserve distinct cards
     snap = await again('n_b', blank.id);
     assert.equal(snap.cards.length, 5);
     assert.equal(snap.cards.at(-1).nodeId, 'n_b');
-    await c.call('drop', { ids: [snap.cards.at(-1).id] });
-    await c.call('edit', { id: first.id, front: 'My edited question?', back: duplicate.back, extra: duplicate.extra });
+    await c.call('drop', shown((await c.call('snapshot')).cards, [snap.cards.at(-1).id]));
+    await c.call('edit', { id: first.id, revision: shownRevision((await c.call('snapshot')).cards, first.id), front: 'My edited question?', back: duplicate.back, extra: duplicate.extra });
     snap = await again('n_a');
     assert.equal(snap.cards.length, 6, 'edited and dropped originals do not suppress');
     assert.equal(snap.cards[0].front, 'My edited question?');

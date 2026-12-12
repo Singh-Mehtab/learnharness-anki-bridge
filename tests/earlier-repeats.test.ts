@@ -14,6 +14,7 @@ import type { WriterInput, WriterTarget } from '../src/writer/types.ts';
 import { outputAllowance } from '../src/writer/input.ts';
 import { findProblems } from '../src/writer/validate.ts';
 import { FakeHost, until } from './fake-host.ts';
+import { shown, shownRevision } from './shown-revisions.ts';
 
 const target = (nodeId: string): WriterTarget => ({ nodeId, name: 'Rest energy', statement: 'The rest energy is \\(E_0 = mc^2\\).',
   aliases: [], concludedBy: [], feeds: [], neighbours: [], existingCards: [], allowedKinds: ['equation'] });
@@ -81,7 +82,7 @@ test('findProblems accepts only the exact earlier repeat card IDs attached to ea
 async function withEarlierCards(cards: Card[], run: (host: FakeHost, context: ReturnType<FakeHost['context']>) => Promise<void>) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'anki-earlier-repeats-'));
   const host = new FakeHost(); host.nodes[0] = { id: 'n_a', name: target('n_a').name, statement: target('n_a').statement, provenance: host.nodes[0].provenance };
-  host.catalog.slots.cheap = { model: { provider: 'scratch', id: 'writer' } };
+  host.catalog.slots.strong = { model: { provider: 'scratch', id: 'writer' } };
   const c = host.context(directory);
   const realFetch = globalThis.fetch;
   globalThis.fetch = async () => { throw new Error('Historical checks must not read Anki.'); };
@@ -144,6 +145,29 @@ test('GenerationService persists a sure skip, and Write anyway starts exactly on
   });
 });
 
+test('Write anyway after Select ideas without cards drops only that filter once the idea has another card', async () => {
+  const covering = row({ ...sent });
+  await withEarlierCards([covering], async (host, c) => {
+    const p = await c.call('preflight', { nodeIds: ['n_a'], backfillNodeIds: ['n_a'] });
+    await c.call('generate', { preflightId: p.preflightId });
+    await until(() => host.workers.starts.length === 1);
+    host.workers.succeed('task-1', { targets: [{ nodeId: 'n_a', cards: [], skipReason: 'Already covered.', earlierRepeatOf: covering.id }] });
+    await until(async () => (await c.call('generationStatus')).generations[0].status === 'completed');
+    const statementHash = (await c.call<CoverageContext>('coverageContext')).nodes.find(n => n.id === 'n_a')!.statementHash;
+    const drafted = await c.call('draft', { front: 'Which relation gives rest energy?', back: '$E_0 = mc^2$', kind: 'equation', nodeId: 'n_a', nodeName: 'Rest energy', statementHash });
+    const idea = async () => (await c.call<CoverageContext>('coverageContext')).nodes.find(n => n.id === 'n_a')!.coverage;
+    assert.equal((await idea()).uncarded, false);
+    const [skip] = earlierRepeatSkips(drafted.generations, drafted.cards);
+    const retry = await c.call('preflightWriteAnyway', skip.ref);
+    assert.deepEqual([retry.nodeIds, retry.backfillNodeIds], [['n_a'], []]);
+    // The other selection checks still apply to the focused retry.
+    await c.call('drop', shown((await c.call('snapshot')).cards, [drafted.cards.at(-1).id]));
+    await c.call('dismissNode', { nodeId: 'n_a', statementHash });
+    assert.equal((await idea()).dismissed, true);
+    await assert.rejects(c.call('preflightWriteAnyway', skip.ref), /dismissed/);
+  });
+});
+
 test('GenerationService fits earlier text in the model window without reducing the target or output allowance', async () => {
   const large = row({ front: `${equation.front}${' rest energy '.repeat(400)}` });
   const small = row();
@@ -187,7 +211,7 @@ test('an exact repeat on a different node in an earlier run stays reviewable, an
     host.workers.succeed('task-2', { targets: [{ nodeId: 'n_a', cards: [{ ...equation, possibleRepeatOf: prior.id }] }] });
     await until(async () => (await c.call('snapshot')).generations[1]?.status === 'completed');
     assert.equal((await c.call('snapshot')).cards[1]?.possibleRepeatOf, prior.id);
-    await c.call('edit', { id: prior.id, front: 'What is the capital of Peru?', back: 'Lima.' });
+    await c.call('edit', { id: prior.id, revision: shownRevision((await c.call('snapshot')).cards, prior.id), front: 'What is the capital of Peru?', back: 'Lima.' });
     assert.equal((await c.call('snapshot')).cards[1].possibleRepeatOf, undefined);
   });
 });
@@ -198,13 +222,13 @@ test('a stale earlier-card skip leaves the target pending for a focused retry wi
     const flag = await c.call('flag', { sessionId: 'c1', messageIds: ['m1', 'm2'], note: 'Make a card that compares these ideas.' });
     const selection = { nodeIds: ['n_a', 'n_b'], flagScopes: [{ id: flag.id, nodeIds: ['n_a', 'n_b'] }], independentNodeIds: [] };
     const old = await c.call('preflight', selection);
-    await c.call('edit', { id: covering.id, front: 'State the equation for rest energy.', back: covering.back });
+    await c.call('edit', { id: covering.id, revision: shownRevision((await c.call('snapshot')).cards, covering.id), front: 'State the equation for rest energy.', back: covering.back });
     await assert.rejects(c.call('generate', { preflightId: old.preflightId }), /stale/);
     const fresh = await c.call('preflight', selection);
     assert.equal(fresh.batches.length, 1);
     await c.call('generate', { preflightId: fresh.preflightId });
     await until(() => host.workers.starts.length === 1);
-    await c.call('drop', { ids: [covering.id] });
+    await c.call('drop', shown((await c.call('snapshot')).cards, [covering.id]));
     host.workers.succeed('task-1', { targets: [
       { nodeId: 'n_a', cards: [], skipReason: 'Already covered.', earlierRepeatOf: covering.id },
       { nodeId: 'n_b', cards: [{ kind: 'fact', front: 'Where is beta conserved?', back: 'In closed systems.' }], flagMatches: [flag.id] },
@@ -320,7 +344,7 @@ test('drop, dismissRepeatSkip and generate keep source-change warnings on other 
     const cardOf = (snap: { cards: Array<Card & { sourceChanged?: boolean; sourceMissing?: boolean; sourceStatement?: string }> }) =>
       snap.cards.find(card => card.id === kept.id)!;
 
-    const afterDrop = await c.call('drop', { ids: [dropped.id] });
+    const afterDrop = await c.call('drop', shown(initial.cards, [dropped.id]));
     assert.equal(cardOf(afterDrop).sourceChanged, true);
     assert.equal(cardOf(afterDrop).sourceMissing, false);
     assert.equal(cardOf(afterDrop).sourceStatement, originalStatement);

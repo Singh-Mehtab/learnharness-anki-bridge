@@ -12,7 +12,7 @@ interface SettingsBase {
 /** FI-8 cloze setting. */
 export type ClozeSetting = 'off' | 'auto' | 'prefer';
 export const CLOZE_SETTINGS: readonly ClozeSetting[] = ['off', 'auto', 'prefer'];
-/** model null means the host's cheap model slot. */
+/** model null means the host's strong model slot. */
 export interface GenerationSettings extends SettingsBase {
   enabledKinds: CoreCardKind[];
   /** FI-8. Absent in files from 0.9.0 and earlier. In the active settings a

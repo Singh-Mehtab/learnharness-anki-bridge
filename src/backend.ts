@@ -16,6 +16,7 @@ export async function activate(ctx: PluginBackendContext): Promise<() => Promise
   const regeneration = new RegenerationService(ctx, store, service);
   coverage.onChanged = () => generation.invalidatePreflights();
   const session = new SessionService(ctx.learning, store, service, { signal: ctx.signal });
+  coverage.pendingFlags = () => session.pendingFlags();
   // Review checks read Anki only when the user asks, and keep results in memory only.
   const reviews = new ReviewService(ctx.learning, store, { signal: ctx.signal });
   // Flag notes are part of the writer prompt, so editing a note makes an open estimate stale.
