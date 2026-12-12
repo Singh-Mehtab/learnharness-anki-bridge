@@ -143,6 +143,29 @@ test('GenerationService persists a sure skip, and Write anyway starts exactly on
   });
 });
 
+test('Write anyway after Select ideas without cards drops only that filter once the idea has another card', async () => {
+  const covering = row({ ...sent });
+  await withEarlierCards([covering], async (host, c) => {
+    const p = await c.call('preflight', { nodeIds: ['n_a'], backfillNodeIds: ['n_a'] });
+    await c.call('generate', { preflightId: p.preflightId });
+    await until(() => host.workers.starts.length === 1);
+    host.workers.succeed('task-1', { targets: [{ nodeId: 'n_a', cards: [], skipReason: 'Already covered.', earlierRepeatOf: covering.id }] });
+    await until(async () => (await c.call('generationStatus')).generations[0].status === 'completed');
+    const statementHash = (await c.call<CoverageContext>('coverageContext')).nodes.find(n => n.id === 'n_a')!.statementHash;
+    const drafted = await c.call('draft', { front: 'Which relation gives rest energy?', back: '$E_0 = mc^2$', kind: 'equation', nodeId: 'n_a', nodeName: 'Rest energy', statementHash });
+    const idea = async () => (await c.call<CoverageContext>('coverageContext')).nodes.find(n => n.id === 'n_a')!.coverage;
+    assert.equal((await idea()).uncarded, false);
+    const [skip] = earlierRepeatSkips(drafted.generations, drafted.cards);
+    const retry = await c.call('preflightWriteAnyway', skip.ref);
+    assert.deepEqual([retry.nodeIds, retry.backfillNodeIds], [['n_a'], []]);
+    // The other selection checks still apply to the focused retry.
+    await c.call('drop', { ids: [drafted.cards.at(-1).id] });
+    await c.call('dismissNode', { nodeId: 'n_a', statementHash });
+    assert.equal((await idea()).dismissed, true);
+    await assert.rejects(c.call('preflightWriteAnyway', skip.ref), /dismissed/);
+  });
+});
+
 test('GenerationService fits earlier text in the model window without reducing the target or output allowance', async () => {
   const large = row({ front: `${equation.front}${' rest energy '.repeat(400)}` });
   const small = row();

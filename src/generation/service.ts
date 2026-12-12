@@ -361,7 +361,10 @@ export class GenerationService {
     const { skippedFlagRequests } = noted;
     return { binding: digest({ batches, skipped, skippedFlagRequests, settings, model, spec, sources, coverageBinding, backfillNodeIds, flags, selection }), settings, model, spec, batches, skipped, skippedFlagRequests, sources };
   }
-  private async preflight(ids: string[], backfillNodeIds: string[], selection: FlagSelection, repeatOverride?: EarlierRepeatSkipRef): Promise<unknown> {
+  private async preflight(ids: string[], selectedBackfill: string[], selection: FlagSelection, repeatOverride?: EarlierRepeatSkipRef): Promise<unknown> {
+    // Write anyway names its one idea explicitly, so the original batch's Select ideas without cards
+    // filter no longer applies. The dismissed, writing and unresolved delivery checks still do.
+    const backfillNodeIds = repeatOverride ? [] : selectedBackfill;
     const prepared = await this.prepare(ids, backfillNodeIds, selection, repeatOverride && true), id = randomUUID();
     // Preflights are ephemeral confirmations, never autonomous durable work.
     if (this.preflights.size >= 32) this.preflights.delete(this.preflights.keys().next().value!);
